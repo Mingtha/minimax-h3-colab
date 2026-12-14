@@ -16,7 +16,9 @@ param(
   [double]$Megapixels = 0.4,
   [long]$Seed = -1,
   [string]$Out = "h3_result.mp4",
-  [int]$TimeoutMinutes = 30
+  [int]$TimeoutMinutes = 30,
+  [string]$Model,
+  [int]$Steps = 0
 )
 $ErrorActionPreference = 'Stop'
 $Url = $Url.TrimEnd('/')
@@ -47,6 +49,8 @@ Write-Host "[OK] uploaded image: $imgName"
 # 3) fill the workflow template
 $prompt = [IO.File]::ReadAllText((Resolve-Path $PromptFile).Path, [Text.Encoding]::UTF8).Trim()
 $wf = [IO.File]::ReadAllText((Join-Path $here '..\assets\workflow_api.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+if ($Model) { $wf.'1'.inputs.unet_name = $Model }
+if ($Steps -gt 0) { $wf.'54'.inputs.steps = $Steps }
 $wf.'7'.inputs.prompt = $prompt
 $wf.'5'.inputs.image = $imgName
 $wf.'56'.inputs.value = $Seconds

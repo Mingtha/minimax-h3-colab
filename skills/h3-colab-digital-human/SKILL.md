@@ -43,6 +43,9 @@ powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <�
 powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <网址> -Image <照片> -PromptFile prompt.txt -Seconds 10 -Out <输出.mp4>
 ```
 - 秒数 5～15，默认分辨率 0.4MP，seed 默认随机（`-Seed` 可固定）。
+- 默认使用 Sulphur-3 融合加速版（Tri-PRISM TurboFusion INT8），采样 6 步。如果 ④ 选择了其他模型，传入 ComfyUI 已安装的模型文件名和采样步数。
+  例如，官方轻量版用 PowerShell 的 `-Model s3_w4a8.safetensors -Steps 20`，或 Python 的 `--model s3_w4a8.safetensors --steps 20`。
+  官方 Raw INT8 版建议 20 步，原版 PRISM INT8 建议 6 步。省略参数时沿用模板设置。
 - L4 生成 10 秒大约 4 分钟；脚本每 10 秒回报一次进度，跑完输出 `[DONE]` 与文件位置。
 - 失败时脚本会输出 ComfyUI 的错误内容，照实转告用户，不要自行猜测原因。
 
@@ -51,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <�
 不像照片时，先回头对照片检查提示词的人物描述，不要急着换 seed 重抽。
 
 ## 文件
-- `assets/workflow_api.json`：ComfyUI API 格式工作流（PRISM 融合 int8 模型、6 步、全原生节点），脚本只会改提示词、图片、秒数、分辨率、seed 五个值。
+- `assets/workflow_api.json`：ComfyUI API 格式工作流，默认使用 Sulphur-3 融合加速版、6 步和原生节点。
 - `references/`：放 MiniMax 官方提示词指南（不随本 repo 散布，来源与版本见 `references/H3_NOTICE.md`）。
 - `scripts/h3_colab.ps1`：Windows PowerShell 5.1／7 都能跑，上传和下载用 Windows 内置的 `curl.exe`。
 - `scripts/h3_colab.py`：同功能的 Python 版（只用标准库）。

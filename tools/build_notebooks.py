@@ -4,13 +4,15 @@
   H3_Digital_Human.ipynb   数字人：基础＋工作流＋上传照片／粘贴提示词／生成
   H3_Toybox.ipynb          Toybox：通过网页前端生成图片和视频
 修改笔记本时，请编辑此脚本并重新生成。"""
-import json, io, os
+import json, os
+from pathlib import Path
+from pprint import pformat
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
-api = json.load(io.open('workflows/H3_digital_human_api.json', encoding='utf-8'))
-fix_src = io.open('tools/userdata_slash_fix.py', encoding='utf-8').read()
-ui_wf = io.open('workflows/H3_digital_human.json', encoding='utf-8').read()
+api = json.loads(Path('workflows/H3_digital_human_api.json').read_text(encoding='utf-8'))
+fix_src = Path('tools/userdata_slash_fix.py').read_text(encoding='utf-8')
+ui_wf = Path('workflows/H3_digital_human.json').read_text(encoding='utf-8')
 sample_prompt = api['7']['inputs']['prompt']
 api['7']['inputs']['prompt'] = ''
 
@@ -22,6 +24,28 @@ def md(s):
 def code(s):
     return {'cell_type': 'code', 'metadata': {'cellView': 'form'}, 'execution_count': None, 'outputs': [], 'source': s}
 
+
+MODEL_PRESETS = {
+    'Sulphur-3 融合加速版 (Tri-PRISM TurboFusion INT8，推荐)': ('OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion', 'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors', 6),
+    'Sulphur-3 官方轻量版 (W4A8，10.7 GiB)': ('SulphurAI/Sulphur-3', 'quantized/s3_w4a8.safetensors', 20),
+    'Sulphur-3 官方标准版 (Raw INT8，19.5 GiB)': ('SulphurAI/Sulphur-3', 'quantized/s3_raw_int8.safetensors', 20),
+    '原版 PRISM (INT8，Singularity x 10Eros-Max)': ('OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM', 'Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors', 6),
+}
+MODEL_FORM = (
+    f'MODEL_PRESET = {json.dumps(next(iter(MODEL_PRESETS)), ensure_ascii=False)} '
+    f'#@param {json.dumps(list(MODEL_PRESETS), ensure_ascii=False)}\n'
+    f'MODEL_PRESETS = {pformat(MODEL_PRESETS, sort_dicts=False)}\n'
+    'model_repo, model_file, default_steps = MODEL_PRESETS[MODEL_PRESET]\n'
+)
+MODEL_TABLE = """
+| 扩散模型 | 大小 | 数字人采样步数 |
+|---|---|---|
+| Sulphur-3 融合加速版（Tri-PRISM TurboFusion INT8，推荐） | 19.6 GiB | 6 步 |
+| Sulphur-3 官方轻量版（W4A8，含 RL） | 10.7 GiB | 20 步 |
+| Sulphur-3 官方标准版（Raw INT8，无 RL） | 19.5 GiB | 20 步 |
+| 原版 PRISM（INT8，Singularity x 10Eros-Max） | 19.0 GiB | 6 步 |
+
+"""
 
 TQ = '"' * 3
 cells = [
@@ -45,9 +69,8 @@ cells = [
 
 **交给桌面版 AI 生成**：跑 ①②③-b④，把 ③-b 的网址交给装了 `h3-colab-digital-human` skill 的 AI（skill 在 repo 的 `skills/`）。
 
-模型：`Minimax-h3_Singularity_x_10Eros-Max_PRISM`（int8，加速已融合，6 步）＋官方 Qwen3-VL 文字编码器与 VAE。许可协议以各模型来源为准。
-
-最新版：<https://github.com/Mingtha/minimax-h3-colab>"""),
+④ 格可选择扩散模型，默认使用 Sulphur-3 融合加速版。下载后会同步更新 ComfyUI 工作流的模型和步数。模型组还包括官方 Qwen3-VL 文本编码器与 VAE。许可协议以各模型来源为准。
+""" + MODEL_TABLE + """最新版：<https://github.com/Mingtha/minimax-h3-colab>"""),
     code("#@title ① 检查环境＋安装 ComfyUI（GPU 或驱动不符就停下，不会安装）\nFIX_SRC = " + repr(fix_src) + """
 import torch, shutil, subprocess, sys, os
 from pathlib import Path
@@ -152,7 +175,7 @@ tun = subprocess.Popen(['/content/cloudflared', 'tunnel', '--no-autoupdate', '--
 url = None
 for i in range(60):
     time.sleep(1)
-    m = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', open('/content/cloudflared.log').read())
+    m = re.search(r'https://[a-z0-9-]+\\.trycloudflare\\.com', open('/content/cloudflared.log').read())
     if m:
         url = m.group(0); break
 print('👉 ComfyUI 界面：', url or '（没拿到网址，看 /content/cloudflared.log）')
@@ -161,7 +184,7 @@ print('👉 ComfyUI 界面：', url or '（没拿到网址，看 /content/cloudf
 # 默认直接从 Hugging Face 下载（最快）。HF 令牌已在 ① 读入。
 # 只有在 Hugging Face 撞到流量上限时，才勾选 USE_DRIVE_CACHE：
 #   勾选后会从「我的云端硬盘/H3_models」复制（比 HF 慢），云端硬盘没有的文件才去 HF 抓并顺便存一份。
-USE_DRIVE_CACHE = False  #@param {type:"boolean"}
+""" + MODEL_FORM + """USE_DRIVE_CACHE = False  #@param {type:"boolean"}
 from huggingface_hub import hf_hub_download
 import shutil, os
 CACHE = None
@@ -170,7 +193,7 @@ if USE_DRIVE_CACHE:
     drive.mount('/content/drive')
     CACHE = Path('/content/drive/MyDrive/H3_models'); CACHE.mkdir(parents=True, exist_ok=True)
 files = [
-    ('OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM', 'Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors', 'diffusion_models'),
+    (model_repo, model_file, 'diffusion_models'),
     ('Comfy-Org/MiniMax-H3', 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'text_encoders'),
     ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_video_vae_int8_convrot.safetensors', 'vae'),
     ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_audio_vae_fp32.safetensors', 'vae'),
@@ -188,6 +211,24 @@ for repo, name, folder in files:
     if cached and not cached.is_file():
         print('存一份到云端硬盘', cached.name); shutil.copy(str(target), str(cached))
     print(folder, target.name, f'{target.stat().st_size / 2**30:.1f} GiB')
+SELECTED_UNET = Path(model_file).name
+SELECTED_STEPS = default_steps
+print('🎬 主模型：', SELECTED_UNET, '；采样步数：', SELECTED_STEPS)
+if default_steps > 6:
+    print('所选模型未内置加速，数字人建议采样 20 步。')
+wf_path = COMFY / 'user' / 'default' / 'workflows' / 'H3_digital_human.json'
+if wf_path.is_file():
+    import json
+    wf = json.loads(wf_path.read_text(encoding='utf-8'))
+    nodes = {node['id']: node for node in wf['nodes']}
+    for node_id, index, name, value in ((1, 0, 'unet_name', SELECTED_UNET), (54, 2, 'steps', SELECTED_STEPS)):
+        node = nodes[node_id]
+        node['widgets_values'][index] = value
+        if 'widgets_values_named' in node:
+            node['widgets_values_named'][name] = value
+    workflow = json.dumps(wf, ensure_ascii=False, indent=2)
+    wf_path.write_text(workflow, encoding='utf-8')
+    Path('/content/H3_digital_human.json').write_text(workflow, encoding='utf-8')
 """),
     code("""#@title ⑤ 上传人物照（一张）
 from google.colab import files
@@ -210,6 +251,7 @@ prompt_box = W.Textarea(value=_keep, placeholder='把整段提示词贴在这里
 dur_box = W.IntSlider(value=10, min=5, max=15, step=1, description='秒数')
 mp_box = W.FloatText(value=0.4, description='百万像素')
 seed_box = W.IntText(value=-1, description='seed（-1 随机）')
+steps_box = W.IntSlider(value=SELECTED_STEPS if 'SELECTED_STEPS' in globals() else 6, min=4, max=30, step=1, description='采样步数')
 clear_btn = W.Button(description='清空输入框')
 clear_btn.on_click(lambda _: setattr(prompt_box, 'value', ''))
 count = W.HTML()
@@ -217,7 +259,7 @@ def _count(change=None):
     n = len(prompt_box.value.split())
     count.value = f'<b>{n}</b> 个英文字（官方建议 350～500）'
 prompt_box.observe(_count, names='value'); _count()
-display(W.VBox([W.HBox([clear_btn, count]), prompt_box, dur_box, mp_box, seed_box]))
+display(W.VBox([W.HBox([clear_btn, count]), prompt_box, dur_box, mp_box, seed_box, steps_box]))
 """),
     code("#@title ⑦ 生成视频\n"
          "import json, random, time, urllib.request\n"
@@ -233,6 +275,9 @@ p['5']['inputs']['image'] = IMAGE_NAME
 p['56']['inputs']['value'] = int(DURATION_SECONDS)
 p['61']['inputs']['megapixels'] = float(MEGAPIXELS)
 p['54']['inputs']['seed'] = SEED if SEED >= 0 else random.randint(0, 2**50)
+p['1']['inputs']['unet_name'] = SELECTED_UNET if 'SELECTED_UNET' in globals() else p['1']['inputs']['unet_name']
+p['54']['inputs']['steps'] = int(steps_box.value)
+print('🎬 主模型：', p['1']['inputs']['unet_name'], '；采样步数：', p['54']['inputs']['steps'])
 req = urllib.request.Request('http://127.0.0.1:8188/prompt', data=json.dumps({'prompt': p}).encode(),
                              headers={'Content-Type': 'application/json'})
 try:
@@ -290,9 +335,8 @@ HEAD_BASIC = md("""# MiniMax H3｜ComfyUI 基础版（Colab）
 
 **Hugging Face 令牌（建议）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（请用**只读**令牌），并开启「笔记本访问权限」。
 
-模型：`Minimax-h3_Singularity_x_10Eros-Max_PRISM`（int8，加速已融合，6 步）＋官方 Qwen3-VL 文字编码器与 VAE。许可协议以各模型来源为准。
-
-最新版：<https://github.com/Mingtha/minimax-h3-colab>""")
+④ 格可选择扩散模型，默认使用 Sulphur-3 融合加速版。模型组还包括官方 Qwen3-VL 文本编码器与 VAE。许可协议以各模型来源为准。
+""" + MODEL_TABLE + """最新版：<https://github.com/Mingtha/minimax-h3-colab>""")
 
 C2_BASIC = without(cells[2],
     '＋把 H3 数字人工作流放进列表\nUI_WORKFLOW = ' + repr(ui_wf),
@@ -340,9 +384,8 @@ TOYBOX = [
 
 **Hugging Face 令牌（建议）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（请用**只读**令牌），并开启「笔记本访问权限」。
 
-模型：`Minimax-h3_Singularity_x_10Eros-Max_PRISM`（int8）＋官方 Qwen3-VL 文字编码器与 VAE；LoRA、语义桥、潜空间放大器与改写模型镜像在 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)（各文件来源见该页）。许可协议以各模型来源为准。
-
-最新版：<https://github.com/Mingtha/minimax-h3-colab>"""),
+② 格可选择扩散模型，默认使用 Sulphur-3 融合加速版。网页「⚙ 设置」可切换已下载的主模型。模型组还包括官方 Qwen3-VL 文字编码器与 VAE；LoRA、语义桥、潜空间放大器与改写模型镜像在 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)（各文件来源见该页）。许可协议以各模型来源为准。
+""" + MODEL_TABLE + """最新版：<https://github.com/Mingtha/minimax-h3-colab>"""),
     code("""#@title ① 检查环境＋安装 ComfyUI、节点与 H3 Toybox（GPU 或驱动不符就停下，不会安装）
 import torch, shutil, subprocess, sys, os
 from pathlib import Path
@@ -401,7 +444,7 @@ print('✅ 安装完成')
 # 默认直接从 Hugging Face 下载（最快）。HF 令牌已在 ① 读入。
 # 只有在 Hugging Face 撞到流量上限时，才勾选 USE_DRIVE_CACHE：
 #   勾选后会从「我的云端硬盘/H3_models」复制（比 HF 慢），云端硬盘没有的文件才去 HF 抓并顺便存一份。
-USE_DRIVE_CACHE = False  #@param {type:"boolean"}
+""" + MODEL_FORM + """USE_DRIVE_CACHE = False  #@param {type:"boolean"}
 #@markdown 不勾就少下载 7 GB：网页的本地改写会关掉，可以到 ⚙ 设置改用 Gemini 或 OpenAI 端点改写。
 INCLUDE_REWRITER = True  #@param {type:"boolean"}
 #@markdown 🖼 加装生图（多约 10 GB）：网页的「图片」页面可以文生图、拿最多 8 张图做编辑。挂在同一颗 H3 模型上。
@@ -415,7 +458,7 @@ if USE_DRIVE_CACHE:
     CACHE = Path('/content/drive/MyDrive/H3_models'); CACHE.mkdir(parents=True, exist_ok=True)
 ASSETS = 'dseditor/minimax-h3-studio-assets'
 files = [  # (repo, 文件, 放到 models/ 底下的哪里)
-    ('OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM', 'Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors', 'diffusion_models'),
+    (model_repo, model_file, 'diffusion_models'),
     ('Comfy-Org/MiniMax-H3', 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'text_encoders'),
     ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_video_vae_int8_convrot.safetensors', 'vae'),
     ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_audio_vae_fp32.safetensors', 'vae'),
@@ -448,6 +491,8 @@ for repo, name, folder in files:
     if cached and not cached.is_file():
         print('存一份到云端硬盘', cached.name); shutil.copy(str(target), str(cached))
     print(f'{folder:<28} {target.name[:60]:<60} {target.stat().st_size / 2**30:5.1f} GiB')
+SELECTED_UNET = Path(model_file).name
+print('🎬 主模型：', SELECTED_UNET)
 # 官方提示词写作指南（改写模型照它写）
 GUIDES = APP / 'guides'; GUIDES.mkdir(exist_ok=True)
 for g in ('VIDEO_PROMPT_WRITING_GUIDE_ref_en.md', 'VIDEO_PROMPT_WRITING_GUIDE_base_en.md'):
@@ -455,7 +500,7 @@ for g in ('VIDEO_PROMPT_WRITING_GUIDE_ref_en.md', 'VIDEO_PROMPT_WRITING_GUIDE_ba
     shutil.copy(str(got), str(GUIDES / g))
 print(f'✅ 下载完成，{(time.time() - t0) / 60:.1f} 分钟')
 """),
-    code("""#@title ③ 启动 ComfyUI（背景）＋ H3 Toybox，开网页
+    code("""#@title ③ 启动 ComfyUI（后台）＋ H3 Toybox，开网页
 # 执行后下面会出现一个链接；显示成 localhost 也没关系，直接点它就会开新页面。
 # ⚠️ 开页面的浏览器必须登录「跟这本 Colab 同一个 Google 账号」；账号不同就改用下一个单元格 ③-b。
 #@markdown **作品存到云端硬盘**：素材库、文件夹、生成的视频、生成日志都放在「我的云端硬盘/H3Toybox」，
@@ -521,13 +566,25 @@ cfg.update({
     'free_after_rewrite': True,   # Colab 内存比较小：改写完就把 9B 模型卸载
 })
 cfg.pop('guides', None)
-# 🖼 图片页面：Colab 用 P-H3-Image（挂在 PRISM 上）；有没有装，看文件是不是真的在
+model_dir = COMFY / 'models' / 'diffusion_models'
+active_unet = next((name for name in (globals().get('SELECTED_UNET'), cfg.get('unet'))
+                    if name and (model_dir / name).is_file()), None)
+if not active_unet:
+    active_unet = next((p.name for p in sorted(model_dir.glob('*.safetensors')) if p.is_file()),
+                       'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors')
+cfg['unet'] = active_unet
+print('🎬 主模型：', active_unet)
+# 🖼 图片页面：Colab 用 P-H3-Image，按实际文件判断是否已安装
 PH3 = ('loras/p-h3-image_lora_bf16.safetensors', 'text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors',
        'vae/p-h3-image_vae_int8_convrot.safetensors')
 # 🤖 短片 Agent：Colab 上没有本地大模型，默认改走 Gemini（密钥在网页 ⚙ 设置填）
 cfg['agent'] = dict(cfg.get('agent') or {}, provider=(cfg.get('agent') or {}).get('provider', 'gemini'))
 cfg['image'] = dict(cfg.get('image') or {}, engine='ph3',
                     installed=all((COMFY / 'models' / f).is_file() for f in PH3))
+ph3 = cfg['image'].get('ph3') or {}
+if ph3.get('unet') and not (model_dir / ph3['unet']).is_file():
+    ph3['unet'] = ''
+cfg['image']['ph3'] = ph3
 print('🖼 生图：', '已安装' if cfg['image']['installed'] else '没有安装（② 勾 INSTALL_IMAGE 才有）')
 cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding='utf-8')
 secrets = DATA / 'secrets.json' if SAVE_API_KEYS else Path('/content/h3toybox_secrets.json')
@@ -582,7 +639,7 @@ for fname, cs in NOTEBOOKS.items():
           'metadata': {'accelerator': 'GPU', 'colab': {'provenance': [], 'gpuType': 'L4'},
                        'kernelspec': {'name': 'python3', 'display_name': 'Python 3'}},
           'nbformat': 4, 'nbformat_minor': 0}
-    io.open(fname, 'w', encoding='utf-8', newline='\n').write(json.dumps(nb, ensure_ascii=False, indent=1) + '\n')
+    Path(fname).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     # 自检：每个 code cell 都要能编译
     for i, c in enumerate(cs):
         if c['cell_type'] == 'code':

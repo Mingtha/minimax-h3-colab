@@ -16,6 +16,8 @@ ap.add_argument('--megapixels', type=float, default=0.4)
 ap.add_argument('--seed', type=int, default=-1)
 ap.add_argument('--out', default='h3_result.mp4')
 ap.add_argument('--timeout-min', type=int, default=30)
+ap.add_argument('--model', help='ComfyUI 已安装的扩散模型文件名')
+ap.add_argument('--steps', type=int, default=0, help='采样步数（大于 0 时覆盖工作流默认值）')
 a = ap.parse_args()
 URL = a.url.rstrip('/')
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +53,10 @@ print('[OK] uploaded image:', img)
 
 prompt = open(a.prompt, encoding='utf-8').read().strip()
 wf = json.load(open(os.path.join(HERE, '..', 'assets', 'workflow_api.json'), encoding='utf-8'))
+if a.model:
+    wf['1']['inputs']['unet_name'] = a.model
+if a.steps > 0:
+    wf['54']['inputs']['steps'] = a.steps
 wf['7']['inputs']['prompt'] = prompt
 wf['5']['inputs']['image'] = img
 wf['56']['inputs']['value'] = a.seconds

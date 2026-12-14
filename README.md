@@ -54,7 +54,7 @@
 
 ### 3. ④ 下载模型
 
-ComfyUI 确认正常之后才下载，避免装坏了还白抓 37 GB。
+确认 ComfyUI 正常运行后，在 `MODEL_PRESET` 选择要下载的扩散模型。默认是 Sulphur-3 融合加速版。
 
 ![下载模型](docs/images/04_download_models.png)
 
@@ -73,7 +73,7 @@ ComfyUI 确认正常之后才下载，避免装坏了还白抓 37 GB。
 ![工作流列表](docs/images/06_comfyui_workflow.png)
 
 - **⑤** 上传一张人物照片。
-- **⑥** 执行后下方出现大输入框，把整段提示词直接粘贴进去（不用管引号、换行），并设置秒数（5～15）、分辨率、seed。重新运行此单元格会保留已粘贴的内容。
+- **⑥** 执行后下方出现大输入框，把整段提示词直接粘贴进去，并设置秒数（5～15）、分辨率、seed 和采样步数。采样步数默认取 ④ 所选模型的建议值。重新运行此单元格会保留已粘贴的内容。
 - **⑦** 生成，完成后在笔记本里播放并自动下载。
 
 ![提示词输入框](docs/images/07_prompt_box.png)
@@ -96,7 +96,7 @@ ComfyUI 确认正常之后才下载，避免装坏了还白抓 37 GB。
 
 `H3_Toybox.ipynb` 跑 ①②③ 三个单元格就好：ComfyUI 只在后台运行，用 Colab 内置代理直接开 H3 Toybox 网页（程序在 `toybox/`，说明在 [`toybox/README.md`](toybox/README.md)）。
 
-- 下载约 50 GB：上面四个基础模型＋[dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets) 的 LoRA、语义桥、潜空间放大器与 9B 提示词改写模型（各文件来源见该页）。不勾 `INCLUDE_REWRITER` 可省 7 GB，网页的改写开关会自动关掉。
+- 在 ② 选择扩散模型。除扩散模型、文本编码器和两个 VAE 外，还会下载 LoRA、语义桥、潜空间放大器与 9B 提示词改写模型，来源见 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。取消勾选 `INCLUDE_REWRITER` 可省 7 GB。
 - 节点组：T8 audio（语义桥）、SelfLift（两段采样）、H3 Motion Context（延伸视频）。
 - 官方提示词指南不随本 repo 散布，② 会从 MiniMax 官方 repo 下载到 `toybox/guides/`。
 - 本地版在 Windows 用 ComfyUI 内嵌 Python 直接跑 `toybox/server.py`；`config.json` 指定 ComfyUI 网址与 input 文件夹。
@@ -105,14 +105,20 @@ ComfyUI 确认正常之后才下载，避免装坏了还白抓 37 GB。
 
 ## 模型
 
+| 扩散模型 | Hugging Face | 大小 | 特点 |
+|---|---|---|---|
+| Sulphur-3 融合加速版（默认推荐） | [Tri-PRISM TurboFusion INT8](https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion) | 约 19.6 GiB | 内置 8 步 TurboFusion 加速，数字人默认 6 步 |
+| Sulphur-3 官方轻量版 | [W4A8](https://huggingface.co/SulphurAI/Sulphur-3/blob/main/quantized/s3_w4a8.safetensors) | 约 10.7 GiB | 含 RL 的量化版，无内置加速，数字人建议 20 步 |
+| Sulphur-3 官方标准版 | [Raw INT8](https://huggingface.co/SulphurAI/Sulphur-3/blob/main/quantized/s3_raw_int8.safetensors) | 约 19.5 GiB | 无 RL 的量化版，无内置加速，数字人建议 20 步 |
+| 原版 PRISM | [Singularity x 10Eros-Max INT8](https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM) | 约 19.0 GiB | 内置加速，数字人建议 6 步 |
+
+四个扩散模型共用以下文件。各模型的许可协议见来源页面。
+
 | 文件 | 来源 | 大小 |
 |---|---|---|
-| `Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8` | [OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM](https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM) | 18.9 GB |
 | `qwen3vl_32b_minimax_h3_nvfp4_awq` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | 14.6 GB |
 | `minimax_h3_video_vae_int8_convrot` | Comfy-Org/MiniMax-H3 | 2.6 GB |
 | `minimax_h3_audio_vae_fp32` | Comfy-Org/MiniMax-H3 | 0.6 GB |
-
-主模型是 int8 融合模型，加速已融合，6 步出片，不需要另外挂 LoRA。各模型授权依照其来源。
 
 ## 踩过的坑（笔记本里已处理）
 

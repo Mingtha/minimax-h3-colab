@@ -715,8 +715,12 @@ function keyPlaceholder(el, has) {
 async function openSettings() {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
-  let models = [];
-  try { models = await api("api/models"); } catch (e) { toast(e.message, true); }
+  const [models, unets] = await Promise.all([
+    api("api/models").catch(e => { toast(e.message, true); return []; }),
+    api("api/unets").catch(() => [c.unet]),
+  ]);
+  if (c.unet && !unets.includes(c.unet)) unets.unshift(c.unet);
+  $("#cfgUnet").innerHTML = unets.filter(Boolean).map(m => `<option value="${esc(m)}" ${m === c.unet ? "selected" : ""}>${esc(m)}</option>`).join("");
   if (!models.includes(rw.model)) models.unshift(rw.model);
   $("#cfgModel").innerHTML = models.map(m => `<option ${m === rw.model ? "selected" : ""}>${esc(m)}</option>`).join("");
   $("#cfgThinking").checked = rw.thinking;
@@ -762,6 +766,8 @@ async function verifyProvider(p) {
 
 async function saveSettings() {
   const c = structuredClone(state.config.config);
+  c.unet = $("#cfgUnet").value || c.unet;
+  if (c.unet !== state.config.config.unet && c.image?.ph3) c.image.ph3.unet = "";
   const provider = document.querySelector("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {
     provider, model: $("#cfgModel").value, thinking: $("#cfgThinking").checked, mtp: $("#cfgMtp").value,

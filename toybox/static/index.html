@@ -168,6 +168,11 @@
     <div class="settings-head"><h2>⚙ 设置</h2><button value="cancel" class="pill small" title="关闭">✕</button></div>
     <div class="settings-body">
       <fieldset>
+        <legend>🎬 主模型（扩散模型）</legend>
+        <label>主模型（视频与 P-H3 生图共用）<select id="cfgUnet"></select></label>
+        <div class="hint">自动读取 ComfyUI 已下载的扩散模型（支持 Sulphur-3、PRISM 等）；切换后新任务立即生效。</div>
+      </fieldset>
+      <fieldset>
         <legend>✨ 提示词改写</legend>
         <div class="providers" id="cfgProvider">
           <label class="prov"><input type="radio" name="provider" value="local"><span><b>🧸 本地小模型</b><small>H3 官方 9B 改写模型，在 ComfyUI 里跑，不用密钥</small></span></label>

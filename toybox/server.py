@@ -56,6 +56,7 @@ VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
 
 DEFAULT_CONFIG = {
+    "unet": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
     "comfy_url": "http://127.0.0.1:8188",
     "comfy_input_dir": r"F:\CUI\ComfyUI\input",
     "guides": {
@@ -108,7 +109,7 @@ DEFAULT_CONFIG = {
         # qwen = Qwen-Image 2.1 (desktop); ph3 = P-H3-Image, a LoRA on the H3 model (Colab: +10 GB instead of +20 GB)
         "engine": "qwen",
         "ph3": {
-            "unet": "Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors",
+            "unet": "",
             "lora": "p-h3-image_lora_bf16.safetensors",
             "clip": "p-h3-image_text_encoder_int8_convrot.safetensors",
             "vae": "p-h3-image_vae_int8_convrot.safetensors",
@@ -128,6 +129,7 @@ DEFAULT_CONFIG = {
 IMAGE_SIZES = {"1K": 1024, "1.3K": 1344, "1.6K": 1664, "2K": 2048, "2.7K": 2720}  # P-H3 is best at 2K+
 
 # Node ids in WF.json that the server rewires
+N_UNET = "192"
 N_COND, N_SAMPLER, N_SCHED, N_SHIFT, N_BRIDGE = "265", "397", "261", "333", "402"
 N_VAE, N_AVAE, N_CLIP, N_LEN, N_SECONDS = "36", "37", "38", "250", "259"
 N_DECODE, N_ADECODE = "253", "254"
@@ -1179,6 +1181,7 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     for node_id in PREVIEW_ONLY:
         wf.pop(node_id, None)
     width, height = size
+    wf[N_UNET]["inputs"]["unet_name"] = req.get("unet") or cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
 
     if task == "Ref2VA":
         ref = wf[N_COND]["inputs"]
@@ -1278,7 +1281,7 @@ def generate(cfg, req):
            "resolution": req["resolution"], "width": size[0], "height": size[1], "seconds": req["seconds"],
            "intensity": req.get("intensity", "off"), "skill": req.get("skill") or "", "tray": req.get("tray", []),
            "first_id": req.get("first_id"), "last_id": req.get("last_id"),
-           "fast": bool(req.get("fast", True)), "steps": wf[N_SCHED]["inputs"]["steps"],
+           "fast": bool(req.get("fast", True)), "unet": wf[N_UNET]["inputs"]["unet_name"], "steps": wf[N_SCHED]["inputs"]["steps"],
            "transition_step": wf[N_SAMPLER]["inputs"]["transition_step"]}
     if src:
         job["extend"] = {"source_id": src["id"], "source_name": src["name"], "tail": src_job["tail_name"],
@@ -1337,7 +1340,8 @@ def ph3_graph(cfg, prompt, w, h, refs, seed):
     """PrunaAI's p-h3-image_lora_* workflows: the LoRA bypass-loaded on the H3 model, SigmaShift 1/1, the 8-step
     grid, BasicGuider, euler. Same node ids as the Qwen graph for the encoder, sampler and saver."""
     p = cfg["image"]["ph3"]
-    g = {"iu": {"class_type": "UNETLoader", "inputs": {"unet_name": p["unet"], "weight_dtype": "default"}},
+    unet = p.get("unet") or cfg.get("unet") or DEFAULT_CONFIG["unet"]
+    g = {"iu": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
          "ilo": {"class_type": "LoraLoaderBypassModelOnly", "inputs": {"model": ["iu", 0], "lora_name": p["lora"],
                                                                        "strength_model": 1.0}},
          "ish": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["ilo", 0], "shift_video": 1.0, "shift_audio": 1.0}},
@@ -1957,6 +1961,20 @@ class Handler(BaseHTTPRequestHandler):
                 stats = load_json(STATS_PATH, DEFAULT_STATS)
                 return self.send_json({"config": public_config(cfg), "skills": load_skills(cfg), "aspects": list(ASPECTS), "image_sizes": list(IMAGE_SIZES),
                                        "lora_nodes": loras, "rewrite_seconds": stats["rewrite"]})
+            if url.path == "/api/unets":
+                info = comfy(cfg, "/object_info/UNETLoader")
+                names = info.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [])
+                while True:
+                    if isinstance(names, dict):
+                        names = next((names[k] for k in ("options", "choices", "values")
+                                      if isinstance(names.get(k), (list, dict))), list(names))
+                    elif isinstance(names, list) and names and isinstance(names[0], (list, dict)):
+                        names = names[0]
+                    elif isinstance(names, list) and len(names) > 1 and names[0] == "COMBO" and isinstance(names[1], dict):
+                        names = names[1].get("options", [])
+                    else:
+                        break
+                return self.send_json([n for n in names if isinstance(n, str)] if isinstance(names, list) else [])
             if url.path == "/api/models":
                 info = comfy(cfg, "/object_info/CLIPLoader")
                 names = info["CLIPLoader"]["input"]["required"]["clip_name"][0]

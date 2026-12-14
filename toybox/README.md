@@ -40,6 +40,10 @@ SelfLift 采样器会把 `minimax_keyframes` 缩到低分辨率阶段，所以�
 - 预估：采样时用「已跑完的步」的中位数秒数外推；高分辨率步还没开始时，用历史的高／低步数比换算
 - 每次跑完把各阶段时间（依像素×帧数正规化）以移动平均写进 `stats.json`，越用越准
 
+## 切换主模型
+
+在「⚙ 设置 → 主模型（扩散模型）」选择 ComfyUI 已下载的扩散模型，保存后对新任务生效。视频和 P-H3 生图共用主模型。桌面端也可在 `config.json` 的 `image.ph3.unet` 指定 P-H3 专用模型，留空时跟随主模型。
+
 ## 提示词改写的三种来源（设置页）
 
 | 来源 | 说明 |
@@ -75,4 +79,5 @@ Colab 版 ③ 默认 `SAVE_TO_DRIVE`：DATA＝「我的云端硬盘/H3Toybox」�
 ## Colab
 
 repo 根目录的 `H3_Toybox.ipynb`：① 安装 → ② 下载约 50 GB → ③ 启动并用 Colab 内置代理开网页。
+在 ② 的 `MODEL_PRESET` 中可选 Sulphur-3 融合加速版（默认推荐）、官方轻量版 W4A8、官方标准版 Raw INT8 或原版 PRISM INT8。③ 会把本次下载的扩散模型设为主模型。
 Colab 版的 `config.json` 由 ③ 写入（`free_after_rewrite: true`：改写完就卸载 9B 模型，避免和 H3 模型同时占内存）。
