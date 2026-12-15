@@ -335,7 +335,7 @@ FIX.mkdir(parents=True, exist_ok=True)
 
 DOWNLOAD_HELPERS = r'''
 from concurrent.futures import ThreadPoolExecutor, wait
-import inspect, logging, os, shutil, tempfile, threading, time, warnings
+import importlib.util, inspect, logging, os, shutil, subprocess, sys, tempfile, threading, time, warnings
 from pathlib import Path
 from uuid import uuid4
 
@@ -387,10 +387,15 @@ def _h3_download(downloads, missing, cache):
     os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
     os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
     os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
+    if missing and importlib.util.find_spec('hf_xet') is None:
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hf_xet'], check=False)
+        importlib.invalidate_caches()
     from huggingface_hub import hf_hub_download
     try:
-        from huggingface_hub.utils import disable_progress_bars
+        from huggingface_hub.utils import disable_progress_bars, is_xet_available
         disable_progress_bars()
+        if hasattr(is_xet_available, 'cache_clear'):
+            is_xet_available.cache_clear()
     except Exception:
         pass
     supports_tqdm = 'tqdm_class' in inspect.signature(hf_hub_download).parameters
@@ -408,6 +413,12 @@ def _h3_download(downloads, missing, cache):
     started = time.monotonic()
     display_id = uuid4().hex
     lock = threading.Lock()
+    widget = None
+    try:
+        import ipywidgets as _h3_w
+        widget = _h3_w.HTML(layout=_h3_w.Layout(width='100%'))
+    except Exception:
+        widget = None
     missing_targets = {item[2] for item in missing}
     backfills = [item for item in downloads
                  if cache is not None and item[2] not in missing_targets and not (cache / item[2].name).is_file()]
@@ -437,20 +448,31 @@ def _h3_download(downloads, missing, cache):
                 self._id = id(self)
                 self._is_transfer_only = 'downloading bytes' in str(desc).lower()
                 self._started = time.monotonic()
+                self._last_sync = 0.0
+                self._sample_t = self._started
+                self._sample_n = int(initial) if initial else 0
                 self.disable = False
                 self.total = int(total) if total else 0
                 self.n = int(initial) if initial else 0
                 self._transfer_n = 0
                 self._rate = ''
                 self.format_dict = {'rate': None}
-                self._sync()
+                self._sync(force=True)
 
-            def _sync(self):
-                elapsed = max(time.monotonic() - self._started, 0.05)
+            def _sync(self, force=False):
+                now = time.monotonic()
+                if not force and now - self._last_sync < 0.15:
+                    return
+                self._last_sync = now
                 current = max(self.n, self._transfer_n)
                 speed_text = self._rate
                 if not speed_text and current > 0:
-                    speed_text = f'{_h3_fmt_bytes(current / elapsed)}/s'
+                    dt = now - self._sample_t
+                    if dt >= 0.4 and current >= self._sample_n:
+                        speed_text = f'{_h3_fmt_bytes((current - self._sample_n) / dt)}/s'
+                        self._sample_t, self._sample_n = now, current
+                    else:
+                        speed_text = f'{_h3_fmt_bytes(current / max(now - self._started, 0.05))}/s'
                 with lock:
                     rec = rows[target]
                     if self.total and not self._is_transfer_only:
@@ -495,18 +517,20 @@ def _h3_download(downloads, missing, cache):
             def reset(self, total=None):
                 self.n = 0
                 self._transfer_n = 0
+                self._sample_t = time.monotonic()
+                self._sample_n = 0
                 if total is not None:
                     self.total = int(total)
-                self._sync()
+                self._sync(force=True)
 
             def clear(self, *args, **kwargs):
                 pass
 
             def refresh(self):
-                pass
+                self._sync(force=True)
 
             def close(self):
-                pass
+                self._sync(force=True)
 
             def __enter__(self):
                 return self
@@ -547,7 +571,7 @@ def _h3_download(downloads, missing, cache):
                 bar_color = '#E5484D'
                 status_color = '#E5484D'
                 meta = f'失败 · {timing:.1f}s' if timing is not None else '失败'
-            elif status in active_states:
+            elif status.startswith(active_states):
                 pct = min(99.5, 100.0 * info['done'] / item_total) if item_total else 0.0
                 bar_color = '#F5A623'
                 status_color = '#F5A623'
@@ -555,6 +579,8 @@ def _h3_download(downloads, missing, cache):
                     meta = f'{_h3_fmt_bytes(info["done"])} / {_h3_fmt_bytes(item_total)}'
                 else:
                     meta = status
+                if '重试' in status:
+                    meta = f'{status} · {meta}' if item_total else status
                 if info['rate']:
                     meta += f' · {info["rate"]}'
                 elif timing is not None:
@@ -577,7 +603,7 @@ def _h3_download(downloads, missing, cache):
                 f'<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{_h3_escape(meta)}</span>'
                 f'<span style="flex-shrink:0;font-weight:600">{pct:.0f}%</span></div>'
                 f'<div style="height:5px;background:#2E333D;border-radius:3px;overflow:hidden">'
-                f'<div style="width:{pct:.1f}%;height:100%;background:{bar_color};transition:width .25s ease"></div>'
+                f'<div style="width:{pct:.1f}%;height:100%;background:{bar_color}"></div>'
                 f'</div></div>'
             )
 
@@ -587,8 +613,13 @@ def _h3_download(downloads, missing, cache):
         summary = f'已完成 {done_count} / {len(rows)} · {_h3_fmt_bytes(done_bytes)} / {_h3_fmt_bytes(total_bytes)} · 已用 {now - started:.1f} 秒'
         if detail:
             summary += f' · {detail}'
-        _h3_render(title, grid_html, state, detail=summary, progress=overall_pct,
-                   display_id=display_id, update=update)
+        if widget is not None:
+            widget.value = _h3_monitor_card(title, grid_html, state, detail=summary, progress=overall_pct)
+            if not update:
+                _h3_display(widget)
+        else:
+            _h3_render(title, grid_html, state, detail=summary, progress=overall_pct,
+                       display_id=display_id, update=update)
 
     def acquire(item):
         repo, name, target, _ = item
@@ -625,9 +656,25 @@ def _h3_download(downloads, missing, cache):
                 kwargs = {'repo_id': repo, 'filename': name, 'local_dir': '/content/hf'}
                 if supports_tqdm:
                     kwargs['tqdm_class'] = make_bar_class(target)
-                with warnings.catch_warnings():
-                    warnings.filterwarnings('ignore', message='.*unauthenticated requests.*')
-                    got = Path(hf_hub_download(**kwargs))
+                last_exc = None
+                for attempt in range(1, 4):
+                    if attempt > 1:
+                        with lock:
+                            rows[target].update(status=f'{stage}（重试 {attempt - 1}/2）', done=0, rate='', bars={})
+                        time.sleep(2 * attempt)
+                    try:
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings('ignore', message='.*unauthenticated requests.*')
+                            got = Path(hf_hub_download(**kwargs))
+                        last_exc = None
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                        if status_code in (401, 403, 404) or attempt == 3:
+                            raise
+                if last_exc is not None:
+                    raise last_exc
                 shutil.move(str(got), str(target))
                 if cached is not None and not cached.is_file():
                     with lock:
@@ -642,17 +689,22 @@ def _h3_download(downloads, missing, cache):
             rows[target].update(status=result, timing=time.monotonic() - start, done=actual, total=actual, rate='')
 
     render(update=False)
+    errors = []
     try:
         with ThreadPoolExecutor(max_workers=3) as pool:
             pending = {pool.submit(acquire, item) for item in [*missing, *backfills]}
             while pending:
-                finished, pending = wait(pending, timeout=0.5, return_when='FIRST_COMPLETED')
+                finished, pending = wait(pending, timeout=0.35, return_when='FIRST_COMPLETED')
                 for future in finished:
-                    future.result()
+                    try:
+                        future.result()
+                    except Exception as exc:
+                        errors.append(exc)
                 render()
-    except Exception as exc:
-        render('red', detail=_h3_escape(exc))
-        raise
+        if errors:
+            summary_err = '；'.join(str(err) for err in errors)
+            render('red', detail=_h3_escape(f'{summary_err}（直接重跑本格可补下失败文件）'))
+            raise RuntimeError(summary_err)
     finally:
         hf_logger.removeFilter(unauth_filter)
         http_logger.removeFilter(unauth_filter)
