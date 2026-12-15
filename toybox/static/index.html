@@ -16,6 +16,7 @@
   </div>
   <div class="topbar-right">
     <span id="comfyStatus" class="pill status">连接中…</span>
+    <button id="activeModel" class="pill active-model" disabled aria-label="打开主模型设置"><span>主模型</span></button>
     <button id="openSettings" class="pill">⚙ 设置</button>
   </div>
 </header>
@@ -114,7 +115,7 @@
       </div>
       <div class="opt" data-only="video">
         <label>速度</label>
-        <label class="switch"><input id="fastMode" type="checkbox" checked><span></span> ⚡ 快速模式 <small class="hint" id="fastHint">8 步</small></label>
+        <label class="switch"><input id="fastMode" type="checkbox" checked><span></span> ⚡ 快速模式 <small class="hint" id="fastHint"></small></label>
       </div>
       <div class="opt" data-only="video image">
         <label>Seed（空白＝随机）</label>
@@ -162,6 +163,7 @@
       <fieldset>
         <legend>🎬 主模型（扩散模型）</legend>
         <label>主模型（视频与 P-H3 生图共用）<select id="cfgUnet"></select></label>
+        <div id="cfgModelSteps" class="hint" aria-live="polite"></div>
         <div class="hint">自动读取 ComfyUI 已下载的扩散模型（支持 Sulphur-3、PRISM 等）；切换后新任务立即生效。</div>
       </fieldset>
       <fieldset>

@@ -13,6 +13,7 @@ then open http://127.0.0.1:8190
 """
 import base64
 import copy
+import http.client
 import io
 import json
 import mimetypes
@@ -81,6 +82,7 @@ DEFAULT_CONFIG = {
     },
     # 快速模式 (default on): fewer SelfLift steps, half at low resolution and half at high
     "steps": {"normal": [12, 6], "fast": [8, 4]},
+    "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
     "loras": {
@@ -265,12 +267,14 @@ def restore_inputs(cfg):
 
 # ---------------------------------------------------------------- ComfyUI client
 
-def comfy(cfg, path, payload=None, timeout=60):
+def comfy(cfg, path, payload=None, timeout=60, *, expect_json=True):
     url = cfg["comfy_url"].rstrip("/") + path
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+        if expect_json:
+            return json.load(r)
+        return None
 
 
 def queue_prompt(cfg, wf):
@@ -426,8 +430,27 @@ MONITOR = Monitor()
 
 # Defaults measured on an RTX 5090 at 1664x928, 124 frames, 6 low + 6 high SelfLift steps.
 REF_WORK = 1664 * 928 * 124
-DEFAULT_STATS = {"pre": 12.0, "low_step": 3.4, "high_step": 8.9, "transition": 1.6, "post": 16.0,
-                 "rewrite": 25.0, "runs": 0}
+DEFAULT_STATS = (
+    {"pre": 22.0, "low_step": 14.0, "high_step": 32.0, "transition": 4.0, "post": 28.0,
+     "rewrite": 25.0, "runs": 0}
+    if os.environ.get("H3TOYBOX_GPU_PROFILE", "").lower() == "l4"
+    else
+    {"pre": 12.0, "low_step": 3.4, "high_step": 8.9, "transition": 1.6, "post": 16.0,
+     "rewrite": 25.0, "runs": 0}
+)
+
+
+def is_accelerated_unet(name):
+    filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "turbo" in filename or "prism" in filename
+
+
+def resolve_steps(cfg, unet_name, fast, custom_steps=None):
+    if type(custom_steps) is int and custom_steps > 0:
+        return [custom_steps, max(1, custom_steps // 2)]
+    key = "steps" if is_accelerated_unet(unet_name) else "steps_unaccelerated"
+    total, low = cfg[key]["fast" if fast else "normal"]
+    return [int(total), int(low)]
 
 
 def work_of(job):
@@ -1230,8 +1253,8 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
         wf[N_COND] = {"class_type": "MiniMaxH3ImageToVideo", "inputs": node}
 
     wf[N_SECONDS]["inputs"]["value"] = float(req["seconds"])
-    total, low = cfg["steps"]["fast" if req.get("fast", True) else "normal"]
-    wf[N_SCHED]["inputs"]["steps"], wf[N_SAMPLER]["inputs"]["transition_step"] = int(total), int(low)
+    total, low = resolve_steps(cfg, wf[N_UNET]["inputs"]["unet_name"], req.get("fast", True), req.get("steps"))
+    wf[N_SCHED]["inputs"]["steps"], wf[N_SAMPLER]["inputs"]["transition_step"] = total, low
     seed = req.get("seed")
     wf[N_SAMPLER]["inputs"]["seed"] = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
 
@@ -1547,13 +1570,62 @@ def finish_extend(cfg, job):
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-        tail = (job.get("extend") or {}).get("tail")
-        inp = comfy_input_dir(cfg)
-        if tail and inp is not None:
-            try:
-                (inp / tail).unlink(missing_ok=True)
-            except OSError:
-                pass
+        clean_extend_tail(cfg, job)
+
+
+def clean_extend_tail(cfg, job):
+    tail = (job.get("extend") or {}).get("tail")
+    inp = comfy_input_dir(cfg)
+    if tail and inp is not None:
+        try:
+            (inp / tail).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def was_interrupted(entry):
+    status = entry.get("status", {})
+    return status.get("status_str") == "execution_interrupted" or any(
+        name == "execution_interrupted" for name, _ in status.get("messages", [])
+    )
+
+
+def cancel_job(cfg, job_id):
+    # Serialize cancellation with refresh so an in-flight history check cannot overwrite it.
+    with REFRESH_LOCK:
+        with lock:
+            job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == job_id), None)
+        if job is None:
+            raise ValueError("找不到要停止的任务")
+        if job["status"] == "cancelled":
+            return job
+        if job["status"] not in ("queued", "running"):
+            raise ValueError("任务已结束或正在接回原片")
+
+        q = comfy(cfg, "/queue")
+        if any(item[1] == job_id for item in q.get("queue_pending", [])):
+            comfy(cfg, "/queue", {"delete": [job_id]}, expect_json=False)
+            # The prompt may have started between reading the queue and deleting it.
+            q = comfy(cfg, "/queue")
+        if any(item[1] == job_id for item in q.get("queue_running", [])):
+            comfy(cfg, "/interrupt", {"prompt_id": job_id}, expect_json=False)
+        elif any(item[1] == job_id for item in q.get("queue_pending", [])):
+            raise ValueError("任务仍在排队，请重试停止")
+        entry = history_entry(cfg, job_id)
+        if entry and not was_interrupted(entry):
+            raise ValueError("任务已结束")
+
+        with lock:
+            jobs = load_json(JOBS_PATH, [])
+            for current in jobs:
+                if current["id"] == job_id:
+                    current.update(status="cancelled", finished=time.time())
+                    current.pop("progress", None)
+                    job = current
+                    break
+            save_json(JOBS_PATH, jobs)
+        clean_extend_tail(cfg, job)
+        return job
 
 
 def refresh_jobs(cfg):
@@ -1566,17 +1638,21 @@ def refresh_jobs(cfg):
 def _refresh_jobs(cfg):
     with lock:
         jobs = load_json(JOBS_PATH, [])
-    pending = [j for j in jobs if j["status"] in ("queued", "running", "joining")]
+    pending = [j for j in jobs if j["status"] in ("queued", "running")]
     if pending:
         try:
             q = comfy(cfg, "/queue")
         except OSError:
             return jobs
         running = {item[1] for item in q.get("queue_running", [])}
+        joining = []
         for job in pending:
-            if job["status"] == "joining":
-                continue
             entry = history_entry(cfg, job["id"])
+            if entry and was_interrupted(entry):
+                job.update(status="cancelled", finished=time.time())
+                job.pop("progress", None)
+                clean_extend_tail(cfg, job)
+                continue
             if entry and job.get("mode") == "image":
                 learn_image(MONITOR.snapshot(job["id"]))
                 if entry["status"].get("status_str") == "error":
@@ -1597,16 +1673,19 @@ def _refresh_jobs(cfg):
                 job.update(video=saved_video(entry), finished=time.time())
                 if job.get("extend") and job["video"]:
                     job["status"] = "joining"
-                    threading.Thread(target=join_worker, args=(cfg, dict(job)), daemon=True).start()
+                    joining.append(dict(job))
                 else:
                     job["status"] = "done"
             elif job["id"] in running:
                 job["status"] = "running"
         with lock:
             stored = {j["id"]: j for j in load_json(JOBS_PATH, [])}
-            stored.update({j["id"]: j for j in pending})
+            stored.update({j["id"]: j for j in pending if j["id"] in stored})
             jobs = sorted(stored.values(), key=lambda j: -j["created"])
             save_json(JOBS_PATH, jobs)
+        for job in joining:
+            if job["id"] in stored:
+                threading.Thread(target=join_worker, args=(cfg, job), daemon=True).start()
     stats = load_json(STATS_PATH, DEFAULT_STATS)
     for job in jobs:
         if job["status"] in ("queued", "running"):
@@ -1842,6 +1921,8 @@ def wait_job(cfg, job_id, run_id):
             raise RuntimeError("工作不见了（被移除了？）")
         if job["status"] == "error":
             raise RuntimeError(job.get("error") or "生成失败")
+        if job["status"] == "cancelled":
+            raise RuntimeError("生成任务已取消")
         if job["status"] == "done":
             return job
         time.sleep(4)
@@ -1938,6 +2019,23 @@ def agent_revise(cfg, b):
 
 # ---------------------------------------------------------------- HTTP
 
+def file_range(value, total):
+    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", value.strip(), re.IGNORECASE)
+    if not match or not total:
+        raise ValueError("invalid byte range")
+    first, last = match.groups()
+    end = total - 1
+    if first:
+        start = int(first)
+        if last:
+            end = min(int(last), end)
+    else:
+        start = max(0, total - int(last or "0"))
+    if start > end:
+        raise ValueError("unsatisfiable byte range")
+    return start, end
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -1950,32 +2048,90 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, path):
+    def copy_media(self, source, remaining=None):
+        while remaining is None or remaining > 0:
+            size = 64 * 1024 if remaining is None else min(64 * 1024, remaining)
+            chunk = source.read(size)
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
+
+    def send_file(self, path, head_only=False):
         if not path.is_file():
             return self.send_error(404)
-        data = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(data)
+        with path.open("rb") as stream:
+            total = os.fstat(stream.fileno()).st_size
+            start, end, status = 0, total - 1, 200
+            range_header = None if head_only else self.headers.get("Range")
+            if range_header is not None:
+                try:
+                    start, end = file_range(range_header, total)
+                except ValueError:
+                    self.send_response(416, "Range Not Satisfiable")
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status = 206
+            length = end - start + 1
+            self.send_response(status)
+            self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if not head_only:
+                stream.seek(start)
+                self.copy_media(stream, length)
+
+    def proxy_view(self, cfg, query, head_only):
+        q = urllib.parse.urlencode(dict(urllib.parse.parse_qsl(query)))
+        headers = {"Range": self.headers["Range"]} if not head_only and "Range" in self.headers else {}
+        req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + "/view?" + q, headers=headers,
+                                     method="HEAD" if head_only else "GET")
+        try:
+            response = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as e:
+            response = e
+        with response as upstream:
+            self.send_response(upstream.status)
+            for key in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                if key in upstream.headers:
+                    self.send_header(key, upstream.headers[key])
+            self.end_headers()
+            if not head_only:
+                try:
+                    self.copy_media(upstream)
+                except (TimeoutError, http.client.HTTPException):
+                    self.close_connection = True
 
     def body_json(self):
         return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
 
     def do_GET(self):
+        self.serve_read()
+
+    def do_HEAD(self):
+        self.serve_read(head_only=True)
+
+    def serve_read(self, head_only=False):
         url = urllib.parse.urlparse(self.path)
-        cfg = load_config()
         try:
             if url.path == "/":
-                return self.send_file(STATIC / "index.html")
-            if url.path.startswith("/static/"):
-                return self.send_file(safe_child(STATIC, url.path[len("/static/"):]))
-            if url.path.startswith("/library/"):
-                return self.send_file(safe_child(LIBRARY, url.path[len("/library/"):]))
-            if url.path.startswith("/outputs/"):
-                return self.send_file(safe_child(OUTPUTS, url.path[len("/outputs/"):]))
+                return self.send_file(STATIC / "index.html", head_only)
+            for prefix, base in (("/static/", STATIC), ("/library/", LIBRARY), ("/outputs/", OUTPUTS)):
+                if url.path.startswith(prefix):
+                    return self.send_file(safe_child(base, url.path[len(prefix):]), head_only)
+            if url.path == "/api/view":
+                return self.proxy_view(load_config(), url.query, head_only)
+            if head_only:
+                return self.send_error(404)
+            cfg = load_config()
             if url.path == "/api/folders":
                 return self.send_json(load_json(FOLDERS_PATH, []))
             if url.path == "/api/library":
@@ -1986,11 +2142,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(agent_runs())
             if url.path == "/api/config":
                 wf = json.loads(TEMPLATE_PATH.read_text(encoding="utf-8"))
+                unet = cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
                 loras = [{"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"]}
                          for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"]
                 stats = load_json(STATS_PATH, DEFAULT_STATS)
-                return self.send_json({"config": public_config(cfg), "skills": load_skills(cfg), "aspects": list(ASPECTS), "image_sizes": list(IMAGE_SIZES),
-                                       "lora_nodes": loras, "rewrite_seconds": stats["rewrite"]})
+                return self.send_json({
+                    "config": public_config(dict(cfg, unet=unet)), "skills": load_skills(cfg),
+                    "aspects": list(ASPECTS), "image_sizes": list(IMAGE_SIZES),
+                    "lora_nodes": loras, "rewrite_seconds": stats["rewrite"],
+                    "unet_accelerated": is_accelerated_unet(unet),
+                    "effective_steps": {"fast": resolve_steps(cfg, unet, True), "normal": resolve_steps(cfg, unet, False)},
+                })
             if url.path == "/api/unets":
                 info = comfy(cfg, "/object_info/UNETLoader")
                 names = info.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [])
@@ -2009,19 +2171,14 @@ class Handler(BaseHTTPRequestHandler):
                 info = comfy(cfg, "/object_info/CLIPLoader")
                 names = info["CLIPLoader"]["input"]["required"]["clip_name"][0]
                 return self.send_json([n for n in names if "qwen3.5" in n.lower() or "rewriter" in n.lower()])
-            if url.path == "/api/view":
-                q = urllib.parse.urlencode(dict(urllib.parse.parse_qsl(url.query)))
-                with urllib.request.urlopen(cfg["comfy_url"].rstrip("/") + "/view?" + q) as r:
-                    data = r.read()
-                    ctype = r.headers.get("Content-Type", "video/mp4")
-                self.send_response(200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                return self.wfile.write(data)
             self.send_error(404)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         except Exception as e:
-            self.send_json({"error": str(e)}, 500)
+            if head_only:
+                self.send_error(500)
+            else:
+                self.send_json({"error": str(e)}, 500)
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
@@ -2063,6 +2220,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/agent/stop":
                 AGENT_CANCEL.add(self.body_json()["id"])
                 return self.send_json({"ok": True})
+            if url.path == "/api/jobs/cancel":
+                return self.send_json(cancel_job(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/delete":
                 job_id = self.body_json()["id"]
                 with lock:

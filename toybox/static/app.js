@@ -132,16 +132,25 @@ async function folderAction(body) {
 }
 
 async function uploadFiles(files) {
+  if (!files.length) return;
+  let success = 0, failed = 0;
+  let lastError = "";
   for (const f of files) {
     try {
       toast(`上传中：${f.name}`);
       const item = await api("api/upload", f, { "X-Filename": encodeURIComponent(f.name), "X-Folder": state.folder || "",
         "Content-Type": "application/octet-stream" });
       state.library.unshift(item);
-    } catch (e) { toast(`${f.name} 上传失败：${e.message}`, true); }
+      success += 1;
+    } catch (e) {
+      failed += 1;
+      lastError = `${f.name}：${e.message}`;
+    }
   }
   renderLibrary();
-  toast("上传完成 ✨");
+  if (!success) toast(`上传失败：${failed} 个\n${lastError}`, true);
+  else if (failed) toast(`已上传 ${success} 个，${failed} 个失败`, true);
+  else toast(`上传完成：${success} 个 ✨`);
 }
 
 // ------------------------------------------------------------ tray + labels (ref mode)
@@ -246,6 +255,7 @@ function setTop(top) {
 
 function setMode(mode) {
   state.mode = mode;
+  closeMenu();
   if (!PICTURE_TRAY.has(mode)) state.videoMode = mode;
   const isImage = mode === "image", isAgent = mode === "agent";
   const group = isImage ? "image" : isAgent ? "agent" : "video";
@@ -321,7 +331,7 @@ function updateMentionMenu() {
       <div><b>@${t.label}</b><div class="hint">${esc(t.asset.name)}</div></div></div>`).join("")
     : `<div class="empty">${state.tray.length ? "没有符合的素材" : "请先从素材库「＋参考」加入素材"}</div>`;
   const pos = caretCoords(ta);
-  Object.assign(el.style, { top: pos.top + "px", left: Math.min(pos.left, ta.clientWidth - 240) + "px" });
+  Object.assign(el.style, { top: pos.top + "px", left: Math.max(0, Math.min(pos.left, ta.clientWidth - 240)) + "px" });
   el.hidden = false;
   menu.open = true;
 }
@@ -361,6 +371,7 @@ function setBusy(busy, label) {
   state.busy = busy;
   $("#btnGenerate").disabled = busy;
   $("#btnRewrite").disabled = busy || $("#useRewrite").disabled;
+  $("#btnAgent").disabled = busy;
   $("#btnGenerate").textContent = busy ? label : state.mode === "image" ? "🖼 生成图片" : "🎬 生成视频";
 }
 
@@ -418,6 +429,7 @@ async function doRewrite() {
 }
 
 async function doGenerate() {
+  if (state.busy) return;
   try {
     const body = validate();
     if ($("#useRewrite").checked) {
@@ -436,14 +448,31 @@ async function doGenerate() {
 }
 
 // ------------------------------------------------------------ jobs
-const STATUS = { queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败" };
+const STATUS = { queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败", cancelled: "已取消" };
 const STAGE = {
   queued: "排队等 ComfyUI 有空…", prepare: "准备素材、加载模型", draw: "一笔一笔画出来", low: "先画出低分辨率的动作与构图",
   high: "长出高分辨率的细节", decode: "解码画面与声音、存档", join: "把新片段接回原片",
 };
 const INTENSITY = { off: "文戏", low: "动作·低", mid: "动作·中", high: "动作·高" };
 
-function viewUrl(v) { return `api/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder || "")}&type=${v.type || "output"}`; }
+function viewUrl(v) { return `api/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder || "")}&type=${encodeURIComponent(v.type || "output")}`; }
+
+function jobVideos(j) {
+  const videos = [];
+  if (j.full_video) videos.push({ tab: "full", label: "完整版", url: `outputs/${encodeURIComponent(j.full_video)}`, name: j.full_video });
+  if (j.video) videos.push({ tab: "part", label: j.full_video ? "只看新片段" : "视频", url: viewUrl(j.video), name: j.video.filename });
+  return videos;
+}
+
+function currentVideo(j, videos) {
+  return videos.find(v => v.tab === state.videoTab[j.id]) || videos[0];
+}
+
+function jobDownload(j) {
+  if (j.status !== "done") return "";
+  const media = j.image ? { url: viewUrl(j.image), name: j.image.filename } : currentVideo(j, jobVideos(j));
+  return media ? `<a class="pill small" href="${esc(media.url)}" download="${esc(media.name)}">⬇ 下载</a>` : "";
+}
 
 function jobMedia(j) {
   if (j.mode === "image" && j.status === "done" && j.image) {
@@ -451,18 +480,16 @@ function jobMedia(j) {
     return `<div class="media">${cheer}<a href="${viewUrl(j.image)}" target="_blank"><img class="result" src="${viewUrl(j.image)}" alt=""></a></div>`;
   }
   if (j.status === "done" && (j.video || j.full_video)) {
-    const tabs = [];
-    if (j.full_video) tabs.push(["full", "完整版", `outputs/${j.full_video}`]);
-    if (j.video) tabs.push(["part", j.full_video ? "只看新片段" : "视频", viewUrl(j.video)]);
-    const pick = state.videoTab[j.id] || tabs[0][0];
-    const cur = tabs.find(t => t[0] === pick) || tabs[0];
+    const tabs = jobVideos(j);
+    const cur = currentVideo(j, tabs);
     const cheer = state.cheer?.has(j.id) ? `<img class="cheer" src="static/img/cheer.png" alt="">` : "";
-    return `<div class="media">${cheer}<video controls preload="metadata" src="${cur[2]}"></video></div>` +
-      (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button data-tab="${t[0]}" class="${t[0] === cur[0] ? "active" : ""}">${t[1]}</button>`).join("")}</div>` : "");
+    return `<div class="media">${cheer}<video controls preload="metadata" src="${cur.url}"></video></div>` +
+      (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button data-tab="${t.tab}" class="${t.tab === cur.tab ? "active" : ""}">${t.label}</button>`).join("")}</div>` : "");
   }
   if (j.status === "error") {
     return `<div class="stage err"><img src="static/img/oops.png" alt=""><div class="slabel">哎呀，这次没做出来</div></div>`;
   }
+  if (j.status === "cancelled" || j.status === "done") return "";
   const p = j.progress || { stage: "queued", percent: 0 };
   const color = p.stage === "high" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
   return `<div class="stage run"><img src="static/img/mascot.png" alt="">
@@ -505,8 +532,10 @@ function renderJobs() {
       <div class="jactions">
         <button class="pill small" data-act="reuse">加载设置</button>
         <button class="pill small" data-act="copy">复制提示词</button>
+        ${jobDownload(j)}
         ${j.status === "done" && j.mode === "image" ? `<button class="pill small blue" data-act="tovideo" title="把这张图当首帧，直接生成视频">🎬 变成视频</button>` : ""}
         ${j.status === "done" ? `<button class="pill small mint" data-act="tolib">＋加入素材库</button>` : ""}
+        ${["queued", "running"].includes(j.status) ? `<button class="pill small" data-act="cancel">⏹ 停止</button>` : ""}
         <button class="pill small" data-act="del">移除</button>
       </div></div></div>`;
   });
@@ -575,16 +604,22 @@ const RUN_STATUS = { queued: "排队中", planning: "规划中", generating: "�
 const SEG_STATUS = { waiting: "等待", rewriting: "改写提示词", generating: "生成中", done: "完成" };
 
 async function startAgent() {
+  if (state.busy) return;
   const prompt = $("#prompt").value.trim();
   if (!prompt) throw new Error("请写一句你想要的短片");
   const images = state.tray.filter(t => assetById(t.id)?.kind === "image").map(t => t.id);
   // the planner sees 图片1..N in tray order, so "@图片2" in the instruction already means the right picture
-  await api("api/agent/start", {
-    instruction: prompt, images, total: +$("#agentSeconds").value, aspect: state.aspect,
-    resolution: state.resolution, intensity: state.intensity, planner: $("#agentPlanner").value,
-  });
-  toast("开始规划短片 🤖");
-  loadRuns();
+  setBusy(true, "送出中…");
+  try {
+    await api("api/agent/start", {
+      instruction: prompt, images, total: +$("#agentSeconds").value, aspect: state.aspect,
+      resolution: state.resolution, intensity: state.intensity, planner: $("#agentPlanner").value,
+    });
+    toast("开始规划短片 🤖");
+    loadRuns();
+  } finally {
+    setBusy(false);
+  }
 }
 
 function runCard(r) {
@@ -630,6 +665,11 @@ async function loadRuns() {
 // ------------------------------------------------------------ settings
 async function loadConfig() {
   state.config = await api("api/config");
+  const model = state.config.config.unet || "";
+  $("#activeModel span").textContent = modelFilename(model).replace(/\.(safetensors|gguf|ckpt)$/i, "") || "主模型";
+  $("#activeModel").title = model;
+  $("#activeModel").disabled = !model;
+  updateFastHint();
   $("#skill").innerHTML = `<option value="">不使用</option>` +
     state.config.skills.map(s => `<option value="${s.id}">${esc(s.title)}</option>`).join("");
   $("#aspectSeg").innerHTML = `<button data-v="auto" title="首尾帧跟着首帧、延伸跟着原片；生图跟着第一张参考图">自动</button>` +
@@ -654,7 +694,7 @@ async function checkRewriter() {
   if (!ok) sw.checked = false;
   else if (sw.disabled) sw.checked = true;
   sw.disabled = !ok;
-  $("#btnRewrite").disabled = !ok;
+  $("#btnRewrite").disabled = state.busy || !ok;
   sw.closest("label").title = ok ? "" : imageLocal ? "图片的改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用）；Qwen 直接看得懂你的描述"
     : "没有安装本地改写模型：可以在设置改用 Gemini 或 OpenAI 端点，或直接用你写的描述生成";
   const name = { local: "本地小模型", gemini: "Gemini", openai: "OpenAI 端点" }[rw.provider || "local"];
@@ -683,7 +723,27 @@ function keyPlaceholder(el, has) {
   el.placeholder = has ? "已保存（留空＝继续使用）" : "粘贴 API 密钥";
 }
 
+function modelFilename(name) { return name.split(/[\\/]/).pop(); }
+
+function updateFastHint() {
+  if (!state.config) return;
+  const mode = $("#fastMode").checked ? "fast" : "normal";
+  const { effective_steps, unet_accelerated } = state.config;
+  $("#fastHint").textContent = `${effective_steps[mode][0]} 步${unet_accelerated ? "" : "（无加速模型）"}`;
+}
+
+function renderStepInfo() {
+  const { config, effective_steps, unet_accelerated } = state.config;
+  const name = $("#cfgUnet").value;
+  const active = name === config.unet;
+  const accelerated = active ? unet_accelerated : /turbo|prism/i.test(modelFilename(name));
+  const steps = active ? effective_steps : config[accelerated ? "steps" : "steps_unaccelerated"];
+  $("#cfgModelSteps").textContent =
+    `${accelerated ? "内置加速模型" : "无加速模型"} · 快速 ${steps.fast[0]} 步 · 普通 ${steps.normal[0]} 步`;
+}
+
 async function openSettings() {
+  if (!state.config || $("#settings").open) return;
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   const [models, unets] = await Promise.all([
@@ -692,6 +752,7 @@ async function openSettings() {
   ]);
   if (c.unet && !unets.includes(c.unet)) unets.unshift(c.unet);
   $("#cfgUnet").innerHTML = unets.filter(Boolean).map(m => `<option value="${esc(m)}" ${m === c.unet ? "selected" : ""}>${esc(m)}</option>`).join("");
+  renderStepInfo();
   if (!models.includes(rw.model)) models.unshift(rw.model);
   $("#cfgModel").innerHTML = models.map(m => `<option ${m === rw.model ? "selected" : ""}>${esc(m)}</option>`).join("");
   $("#cfgThinking").checked = rw.thinking;
@@ -815,8 +876,8 @@ function bind() {
     }
   });
   for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
-  $("#fastMode").addEventListener("change", e => ($("#fastHint").textContent = e.target.checked ? "8 步" : "12 步"));
-
+  $("#fastMode").addEventListener("change", updateFastHint);
+  $("#cfgUnet").addEventListener("change", renderStepInfo);
   $("#topTabs").addEventListener("click", e => { const b = e.target.closest("[data-top]"); if (b && !b.disabled) setTop(b.dataset.top); });
   $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
   $("#libTabs").addEventListener("click", e => {
@@ -879,7 +940,17 @@ function bind() {
   ta.addEventListener("click", updateMentionMenu);
   ta.addEventListener("blur", () => setTimeout(closeMenu, 150));
   ta.addEventListener("keydown", e => {
-    if (!menu.open || !menu.items.length) return;
+    if (e.isComposing) return;
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (menu.open || state.busy || e.repeat) return;
+      if (state.mode === "agent") startAgent().catch(err => toast(err.message, true));
+      else doGenerate();
+      return;
+    }
+    if (!menu.open) return;
+    if (e.key === "Escape") return closeMenu();
+    if (!menu.items.length) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       menu.index = (menu.index + (e.key === "ArrowDown" ? 1 : -1) + menu.items.length) % menu.items.length;
@@ -887,7 +958,7 @@ function bind() {
     } else if (e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
       insertMention(menu.items[menu.index].label, menu.start);
-    } else if (e.key === "Escape") closeMenu();
+    }
   });
   new ResizeObserver(() => ($("#editorBackdrop").style.height = ta.offsetHeight + "px")).observe(ta);
   $("#mentionMenu").addEventListener("mousedown", e => {
@@ -933,11 +1004,22 @@ function bind() {
         toast("已加入素材库，可以拿来延伸或当参考 🧵");
       }
       if (act === "tovideo") await imageToVideo(job);
+      if (act === "cancel") {
+        e.target.disabled = true;
+        try {
+          await api("api/jobs/cancel", { id: job.id });
+          toast("任务已取消");
+          await loadJobs();
+        } finally {
+          e.target.disabled = false;
+        }
+      }
       if (act === "del") { await api("api/jobs/delete", { id: job.id }); loadJobs(); }
     } catch (err) { toast(err.message, true); }
   });
 
   $("#openSettings").addEventListener("click", openSettings);
+  $("#activeModel").addEventListener("click", openSettings);
   $("#saveSettings").addEventListener("click", e => { e.preventDefault(); saveSettings().then(() => $("#settings").close()).catch(err => toast(err.message, true)); });
 }
 
