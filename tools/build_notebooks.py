@@ -234,24 +234,36 @@ def _h3_install(requirements, uv=None):
     cmd = [uv, 'pip', *args, '--python', sys.executable] if uv else [sys.executable, '-m', 'pip', *args]
     subprocess.run(cmd, check=True)
 
+def _h3_merge_tree(src, dst):
+    dst.mkdir(parents=True, exist_ok=True)
+    for child in src.iterdir():
+        target = dst / child.name
+        if not target.exists() and not target.is_symlink():
+            child.rename(target)
+        elif child.is_dir() and not child.is_symlink() and target.is_dir():
+            _h3_merge_tree(child, target)
+
 def _h3_clone_many(repos, comfy, update=False):
-    # 新节点先克隆到旁路目录，避免提前创建 ComfyUI 目录而使主仓库克隆失败。
+    # 所有仓库先克隆到旁路目录，再按路径深度落位或合并，兼容先下载模型后补装环境的场景。
     with tempfile.TemporaryDirectory(prefix='h3-repos-', dir=comfy.parent) as staging:
-        def clone(item):
-            url, dest = item
-            if dest.exists():
+        def clone(indexed):
+            index, (url, dest) = indexed
+            if (dest / '.git').is_dir():
                 if update:
                     subprocess.run(['git', '-C', str(dest), 'pull', '--ff-only'], check=True)
                 return None
-            checkout = Path(staging) / dest.name if comfy in dest.parents else dest
+            checkout = Path(staging) / f'repo-{index}'
             subprocess.run(['git', 'clone', '--depth', '1', url, str(checkout)], check=True)
-            return (checkout, dest) if checkout != dest else None
+            return checkout, dest
 
         with ThreadPoolExecutor(max_workers=6) as pool:
-            staged = list(pool.map(clone, repos))
-        for checkout, dest in filter(None, staged):
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            checkout.rename(dest)
+            staged = list(pool.map(clone, enumerate(repos)))
+        for checkout, dest in sorted(filter(None, staged), key=lambda pair: len(pair[1].parts)):
+            if dest.exists():
+                _h3_merge_tree(checkout, dest)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                checkout.rename(dest)
 
 t0 = time.monotonic()
 torch, CAPABILITY, DRIVER = _h3_require_gpu()
@@ -323,7 +335,7 @@ FIX.mkdir(parents=True, exist_ok=True)
 
 DOWNLOAD_HELPERS = r'''
 from concurrent.futures import ThreadPoolExecutor, wait
-import os, shutil, tempfile, threading, time
+import inspect, logging, os, shutil, tempfile, threading, time, warnings
 from pathlib import Path
 from uuid import uuid4
 
@@ -343,19 +355,55 @@ def _h3_disk_check(downloads, selected, clean=False):
         raise RuntimeError(f'磁盘空间不足，至少需要 {estimate + 6:.1f} GiB，当前 {free:.1f} GiB')
     return missing
 
-def _h3_copy(source, target):
+def _h3_copy(source, target, on_progress=None):
+    total = source.stat().st_size
+    copied = 0
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.h3-copy-', delete=False) as handle:
         staging = Path(handle.name)
     try:
-        shutil.copyfile(source, staging)
+        with source.open('rb') as src, staging.open('wb') as dst:
+            while True:
+                chunk = src.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
+                copied += len(chunk)
+                if on_progress is not None:
+                    on_progress(copied, total)
         staging.replace(target)
     finally:
         staging.unlink(missing_ok=True)
 
+def _h3_fmt_bytes(num):
+    if num >= 2**30:
+        return f'{num / 2**30:.2f} GiB'
+    if num >= 2**20:
+        return f'{num / 2**20:.1f} MiB'
+    if num >= 2**10:
+        return f'{num / 2**10:.0f} KiB'
+    return f'{int(num)} B'
+
 def _h3_download(downloads, missing, cache):
     os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
     os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
+    os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
     from huggingface_hub import hf_hub_download
+    try:
+        from huggingface_hub.utils import disable_progress_bars
+        disable_progress_bars()
+    except Exception:
+        pass
+    supports_tqdm = 'tqdm_class' in inspect.signature(hf_hub_download).parameters
+
+    class _UnauthFilter(logging.Filter):
+        def filter(self, record):
+            return 'unauthenticated requests' not in record.getMessage()
+
+    hf_logger = logging.getLogger('huggingface_hub')
+    unauth_filter = _UnauthFilter()
+    hf_logger.addFilter(unauth_filter)
+    http_logger = logging.getLogger('huggingface_hub.utils._http')
+    http_logger.addFilter(unauth_filter)
 
     started = time.monotonic()
     display_id = uuid4().hex
@@ -364,26 +412,183 @@ def _h3_download(downloads, missing, cache):
     backfills = [item for item in downloads
                  if cache is not None and item[2] not in missing_targets and not (cache / item[2].name).is_file()]
     pending_targets = missing_targets | {item[2] for item in backfills}
-    rows = {target: ('等待' if target in pending_targets else '已存在', None)
-            for _, _, target, _ in downloads}
     complete = ('已存在', '已下载', 'Drive 缓存', '已写回 Drive')
+    active_states = ('从 HF 下载', '从 Drive 复制', '写回 Drive')
+
+    rows = {}
+    for _, _, target, estimate in downloads:
+        est_bytes = int(estimate * 2**30)
+        exists = target not in pending_targets
+        actual = target.stat().st_size if exists and target.is_file() else 0
+        total = actual or est_bytes
+        rows[target] = {
+            'status': '已存在' if exists else '等待',
+            'timing': None,
+            'done': total if exists else 0,
+            'total': total,
+            'exact_total': bool(actual),
+            'rate': '',
+            'bars': {},
+        }
+
+    def make_bar_class(target):
+        class _SilentBar:
+            def __init__(self, total=None, initial=0, desc='', **kwargs):
+                self._id = id(self)
+                self._is_transfer_only = 'downloading bytes' in str(desc).lower()
+                self._started = time.monotonic()
+                self.disable = False
+                self.total = int(total) if total else 0
+                self.n = int(initial) if initial else 0
+                self._transfer_n = 0
+                self._rate = ''
+                self.format_dict = {'rate': None}
+                self._sync()
+
+            def _sync(self):
+                elapsed = max(time.monotonic() - self._started, 0.05)
+                current = max(self.n, self._transfer_n)
+                speed_text = self._rate
+                if not speed_text and current > 0:
+                    speed_text = f'{_h3_fmt_bytes(current / elapsed)}/s'
+                with lock:
+                    rec = rows[target]
+                    if self.total and not self._is_transfer_only:
+                        rec['total'] = max(rec['total'], self.total) if rec['exact_total'] else self.total
+                        rec['exact_total'] = True
+                    rec['bars'][self._id] = current
+                    done = max(rec['bars'].values(), default=current)
+                    if rec['total']:
+                        done = min(done, rec['total'])
+                    rec['done'] = done
+                    if speed_text:
+                        rec['rate'] = speed_text
+
+            def update(self, n=1):
+                if n:
+                    self.n = max(0, self.n + int(n))
+                    self._sync()
+
+            def update_transfer(self, n=1):
+                if n:
+                    self._transfer_n = max(0, self._transfer_n + int(n))
+                    self._sync()
+
+            def set_postfix_str(self, s='', refresh=True):
+                text = str(s).strip()
+                if text:
+                    self._rate = text
+                    self._sync()
+
+            def set_transfer_postfix_str(self, s='', refresh=True):
+                text = str(s).strip()
+                if text:
+                    self._rate = text
+                    self._sync()
+
+            def set_description(self, *args, **kwargs):
+                pass
+
+            def set_description_str(self, *args, **kwargs):
+                pass
+
+            def reset(self, total=None):
+                self.n = 0
+                self._transfer_n = 0
+                if total is not None:
+                    self.total = int(total)
+                self._sync()
+
+            def clear(self, *args, **kwargs):
+                pass
+
+            def refresh(self):
+                pass
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.close()
+        return _SilentBar
 
     def render(state='amber', update=True, detail=''):
         now = time.monotonic()
         with lock:
-            snapshot = rows.copy()
-        done = sum(status in complete for status, _ in snapshot.values())
-        fields = []
+            snapshot = {k: dict(v) for k, v in rows.items()}
+        done_count = sum(info['status'] in complete for info in snapshot.values())
+        total_bytes = sum(max(info['total'], info['done'], 1) for info in snapshot.values())
+        done_bytes = sum(
+            max(info['total'], info['done'], 1) if info['status'] in complete
+            else min(info['done'], max(info['total'], info['done'], 1))
+            for info in snapshot.values()
+        )
+        overall_pct = 100 * done_bytes / total_bytes if total_bytes else (100 * done_count / len(rows))
+
+        cards = []
         for _, _, target, estimate in downloads:
-            status, timing = snapshot[target]
-            duration = ''
-            if timing is not None:
-                duration = f' / {timing if status in (*complete, "失败") else now - timing:.1f} 秒'
-            fields.append((target.name, f'{estimate:.2f} GiB / {status}{duration}'))
+            info = snapshot[target]
+            status = info['status']
+            timing = info['timing']
+            item_total = info['total'] or int(estimate * 2**30)
+            if status in complete:
+                pct = 100.0
+                bar_color = '#12A594'
+                status_color = '#12A594'
+                size_text = _h3_fmt_bytes(item_total) if item_total else f'{estimate:.2f} GiB'
+                meta = f'{size_text} · {status}'
+                if timing is not None:
+                    meta += f' · {timing:.1f}s'
+            elif status == '失败':
+                pct = (100.0 * info['done'] / item_total) if item_total else 0.0
+                bar_color = '#E5484D'
+                status_color = '#E5484D'
+                meta = f'失败 · {timing:.1f}s' if timing is not None else '失败'
+            elif status in active_states:
+                pct = min(99.5, 100.0 * info['done'] / item_total) if item_total else 0.0
+                bar_color = '#F5A623'
+                status_color = '#F5A623'
+                if item_total:
+                    meta = f'{_h3_fmt_bytes(info["done"])} / {_h3_fmt_bytes(item_total)}'
+                else:
+                    meta = status
+                if info['rate']:
+                    meta += f' · {info["rate"]}'
+                elif timing is not None:
+                    meta += f' · {now - timing:.1f}s'
+            else:
+                pct = 0.0
+                bar_color = '#2E333D'
+                status_color = '#98A1B3'
+                size_text = _h3_fmt_bytes(item_total) if item_total else f'{estimate:.2f} GiB'
+                meta = f'{size_text} · 等待'
+
+            cards.append(
+                f'<div style="padding:9px 11px;background:#20232A;border:1px solid #2E333D;'
+                f'border-radius:6px;min-width:0;display:flex;flex-direction:column;gap:6px">'
+                f'<div title="{_h3_escape(target.name)}" style="font-size:12.5px;font-weight:600;'
+                f'color:#F2F4F8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
+                f'{_h3_escape(target.name)}</div>'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;'
+                f'font-size:11.5px;color:{status_color}">'
+                f'<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{_h3_escape(meta)}</span>'
+                f'<span style="flex-shrink:0;font-weight:600">{pct:.0f}%</span></div>'
+                f'<div style="height:5px;background:#2E333D;border-radius:3px;overflow:hidden">'
+                f'<div style="width:{pct:.1f}%;height:100%;background:{bar_color};transition:width .25s ease"></div>'
+                f'</div></div>'
+            )
+
+        grid_html = ('<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px">'
+                     + ''.join(cards) + '</div>')
         title = {'amber': '片场下载监视器', 'ready': '模型就绪', 'red': '模型下载失败'}[state]
-        _h3_render(title, _h3_grid(fields), state,
-                   detail=f'已完成 {done} / {len(rows)}　已用 {now - started:.1f} 秒 {detail}',
-                   progress=100 * done / len(rows), display_id=display_id, update=update)
+        summary = f'已完成 {done_count} / {len(rows)} · {_h3_fmt_bytes(done_bytes)} / {_h3_fmt_bytes(total_bytes)} · 已用 {now - started:.1f} 秒'
+        if detail:
+            summary += f' · {detail}'
+        _h3_render(title, grid_html, state, detail=summary, progress=overall_pct,
+                   display_id=display_id, update=update)
 
     def acquire(item):
         repo, name, target, _ = item
@@ -399,30 +604,49 @@ def _h3_download(downloads, missing, cache):
             stage, result = '从 HF 下载', '已下载'
         start = time.monotonic()
         with lock:
-            rows[target] = (stage, start)
+            rows[target].update(status=stage, timing=start, done=0, rate='', bars={})
+
+        def on_copy(copied, total):
+            elapsed = max(time.monotonic() - start, 0.05)
+            with lock:
+                rec = rows[target]
+                rec['done'] = copied
+                if total:
+                    rec['total'] = total
+                    rec['exact_total'] = True
+                rec['rate'] = f'{_h3_fmt_bytes(copied / elapsed)}/s'
+
         try:
             if backfill:
-                _h3_copy(target, cached)
+                _h3_copy(target, cached, on_progress=on_copy)
             elif using_cache:
-                _h3_copy(cached, target)
+                _h3_copy(cached, target, on_progress=on_copy)
             else:
-                got = Path(hf_hub_download(repo_id=repo, filename=name, local_dir='/content/hf'))
+                kwargs = {'repo_id': repo, 'filename': name, 'local_dir': '/content/hf'}
+                if supports_tqdm:
+                    kwargs['tqdm_class'] = make_bar_class(target)
+                with warnings.catch_warnings():
+                    warnings.filterwarnings('ignore', message='.*unauthenticated requests.*')
+                    got = Path(hf_hub_download(**kwargs))
                 shutil.move(str(got), str(target))
                 if cached is not None and not cached.is_file():
-                    _h3_copy(target, cached)
+                    with lock:
+                        rows[target].update(status='写回 Drive', done=0, rate='')
+                    _h3_copy(target, cached, on_progress=on_copy)
         except Exception as exc:
             with lock:
-                rows[target] = ('失败', time.monotonic() - start)
+                rows[target].update(status='失败', timing=time.monotonic() - start)
             raise RuntimeError(f'{target.name} 下载失败：{exc}') from exc
+        actual = target.stat().st_size if target.is_file() else rows[target]['total']
         with lock:
-            rows[target] = (result, time.monotonic() - start)
+            rows[target].update(status=result, timing=time.monotonic() - start, done=actual, total=actual, rate='')
 
     render(update=False)
     try:
         with ThreadPoolExecutor(max_workers=3) as pool:
             pending = {pool.submit(acquire, item) for item in [*missing, *backfills]}
             while pending:
-                finished, pending = wait(pending, timeout=1, return_when='FIRST_COMPLETED')
+                finished, pending = wait(pending, timeout=0.5, return_when='FIRST_COMPLETED')
                 for future in finished:
                     future.result()
                 render()
@@ -430,8 +654,13 @@ def _h3_download(downloads, missing, cache):
         render('red', detail=_h3_escape(exc))
         raise
     finally:
+        hf_logger.removeFilter(unauth_filter)
+        http_logger.removeFilter(unauth_filter)
         shutil.rmtree('/content/hf', ignore_errors=True)
-    render('ready')
+    note = ''
+    if not (Path('/content/ComfyUI') / 'main.py').is_file():
+        note = '提示：尚未检测到 ComfyUI，请先补跑 ① 安装环境（不会删除已下载模型），再启动服务。'
+    render('ready', detail=note)
 '''
 
 DOWNLOAD_FORM = r'''#@markdown ### 主模型
@@ -533,6 +762,9 @@ SELECTED_UNET, SELECTED_STEPS = selected.name, DEFAULT_STEPS
 COMFY_LAUNCH = r'''
 import sys
 COMFY = Path('/content/ComfyUI')
+if not (COMFY / 'main.py').is_file():
+    _h3_render('尚未安装 ComfyUI', '请先运行 ① 检查环境与安装依赖（已下载的模型会被保留），再运行 ② 启动服务。', 'red')
+    raise RuntimeError('未找到 /content/ComfyUI/main.py，请先运行 ①')
 _h3_stop(globals().get('server'))
 cfg = COMFY / 'user/__manager/config.ini'
 cfg.parent.mkdir(parents=True, exist_ok=True)
@@ -903,6 +1135,13 @@ SAVE_API_KEYS = False  #@param {type:"boolean"}
 import json, os, shutil, sys, tempfile
 COMFY = Path('/content/ComfyUI')
 APP = Path('/content/minimax-h3-colab/toybox')
+missing_env = [name for name, path in [('ComfyUI', COMFY / 'main.py'), ('H3 Toybox', APP / 'server.py')]
+               if not path.is_file()]
+if missing_env:
+    _h3_render('环境尚未安装',
+               f'未检测到 {"、".join(missing_env)}，请先运行 ① 检查环境与安装依赖（已下载的模型会被保留），再运行 ③。',
+               'red')
+    raise RuntimeError(f'缺少 {"、".join(missing_env)}，请先运行 ① 检查环境与安装依赖')
 _h3_stop(globals().get('toybox'))
 _h3_stop(globals().get('server'))
 DATA = Path('/content/h3toybox_data')
