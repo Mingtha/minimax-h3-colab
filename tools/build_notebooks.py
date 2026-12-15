@@ -1236,6 +1236,7 @@ cfg_path = DATA / 'config.json'
 cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}
 cfg.update({
     'comfy_url': 'http://127.0.0.1:8188', 'comfy_input_dir': str(COMFY / 'input'),
+    'comfy_output_dir': str(output_root),
     'skills_dir': '/content/t8-enhancer/directional_skills', 'free_after_rewrite': True,
 })
 cfg.pop('guides', None)

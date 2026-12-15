@@ -536,7 +536,7 @@ function renderJobs() {
         ${j.status === "done" && j.mode === "image" ? `<button class="pill small blue" data-act="tovideo" title="把这张图当首帧，直接生成视频">🎬 变成视频</button>` : ""}
         ${j.status === "done" ? `<button class="pill small mint" data-act="tolib">＋加入素材库</button>` : ""}
         ${["queued", "running"].includes(j.status) ? `<button class="pill small" data-act="cancel">⏹ 停止</button>` : ""}
-        <button class="pill small" data-act="del">移除</button>
+        <button class="pill small" data-act="del" title="删除任务并同步删除对应的输出文件">删除</button>
       </div></div></div>`;
   });
   const cards = [...list.children].filter(c => c.classList.contains("job"));
@@ -1014,7 +1014,17 @@ function bind() {
           e.target.disabled = false;
         }
       }
-      if (act === "del") { await api("api/jobs/delete", { id: job.id }); loadJobs(); }
+      if (act === "del") {
+        e.target.disabled = true;
+        try {
+          const res = await api("api/jobs/delete", { id: job.id });
+          if (res.failed_files?.length) toast(`已删除记录，部分文件删除失败：${res.failed_files.join("；")}`, true);
+          else toast(res.deleted_files > 0 ? "已删除任务及对应文件" : "已删除任务记录");
+          await loadJobs();
+        } finally {
+          e.target.disabled = false;
+        }
+      }
     } catch (err) { toast(err.message, true); }
   });
 

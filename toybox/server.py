@@ -60,6 +60,7 @@ DEFAULT_CONFIG = {
     "unet": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
     "comfy_url": "http://127.0.0.1:8188",
     "comfy_input_dir": "",
+    "comfy_output_dir": "",
     "guides": {
         "ref": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"),
         "base": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_base_en.md"),
@@ -248,6 +249,39 @@ def comfy_input_dir(cfg, required=False):
     if required:
         raise ValueError("找不到 ComfyUI 输入目录，请在 config.json 中将 comfy_input_dir 设为实际的 input 目录")
     return None
+
+
+def comfy_output_dir(cfg):
+    value = (cfg.get("comfy_output_dir") or "").strip()
+    if value:
+        path = Path(value)
+        return path if path.is_dir() else None
+    if DATA != ROOT:
+        fallback = DATA / "output"
+        if fallback.is_dir():
+            return fallback
+    return None
+
+
+def safe_local_file(base, *parts):
+    clean = [str(p) for p in parts if p]
+    if not clean:
+        return None
+    for part in clean:
+        rel = Path(part)
+        if rel.is_absolute() or ".." in rel.parts:
+            return None
+    base_resolved = base.resolve()
+    candidate = base_resolved.joinpath(*clean)
+    if candidate.is_symlink():
+        return None
+    parent_resolved = candidate.parent.resolve()
+    if parent_resolved != base_resolved and base_resolved not in parent_resolved.parents:
+        return None
+    resolved = candidate.resolve()
+    if base_resolved not in resolved.parents:
+        return None
+    return candidate
 
 
 def restore_inputs(cfg):
@@ -1590,6 +1624,66 @@ def was_interrupted(entry):
     )
 
 
+def _job_file_refs(job):
+    refs = set()
+    if job.get("full_video"):
+        refs.add(("outputs", "", str(job["full_video"])))
+    for key in ("video", "image"):
+        info = job.get(key)
+        if isinstance(info, dict) and info.get("filename") and info.get("type", "output") == "output":
+            refs.add(("comfy_output", str(info.get("subfolder") or ""), str(info["filename"])))
+    return refs
+
+
+def delete_job(cfg, job_id):
+    with REFRESH_LOCK:
+        with lock:
+            jobs = load_json(JOBS_PATH, [])
+            job = next((j for j in jobs if j["id"] == job_id), None)
+            remaining = [j for j in jobs if j["id"] != job_id]
+            save_json(JOBS_PATH, remaining)
+        if job is None:
+            return {"ok": True, "deleted_files": 0, "failed_files": []}
+
+        if job.get("status") in ("queued", "running"):
+            try:
+                q = comfy(cfg, "/queue")
+                if any(item[1] == job_id for item in q.get("queue_pending", [])):
+                    comfy(cfg, "/queue", {"delete": [job_id]}, expect_json=False)
+                    q = comfy(cfg, "/queue")
+                if any(item[1] == job_id for item in q.get("queue_running", [])):
+                    comfy(cfg, "/interrupt", {"prompt_id": job_id}, expect_json=False)
+            except Exception:
+                pass
+
+        shared = set()
+        for other in remaining:
+            shared.update(_job_file_refs(other))
+
+        out_dir = comfy_output_dir(cfg)
+        deleted = 0
+        failed = []
+        for kind, subfolder, filename in _job_file_refs(job) - shared:
+            if kind == "outputs":
+                target = safe_local_file(OUTPUTS, filename)
+            elif out_dir is not None:
+                target = safe_local_file(out_dir, subfolder, filename)
+            else:
+                target = None
+            if target is None or not target.is_file():
+                continue
+            try:
+                target.unlink()
+                deleted += 1
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                failed.append(f"{filename}: {exc}")
+
+        clean_extend_tail(cfg, job)
+        return {"ok": True, "deleted_files": deleted, "failed_files": failed}
+
+
 def cancel_job(cfg, job_id):
     # Serialize cancellation with refresh so an in-flight history check cannot overwrite it.
     with REFRESH_LOCK:
@@ -1703,12 +1797,22 @@ def join_worker(cfg, job):
         update = {"status": "done", "full_video": finish_extend(cfg, job)}
     except Exception as e:
         update = {"status": "done", "join_error": f"接回原片失败：{e}"}
+    orphan = None
     with lock:
         jobs = load_json(JOBS_PATH, [])
-        for j in jobs:
-            if j["id"] == job["id"]:
-                j.update(update)
-        save_json(JOBS_PATH, jobs)
+        target = next((j for j in jobs if j["id"] == job["id"]), None)
+        if target is not None:
+            target.update(update)
+            save_json(JOBS_PATH, jobs)
+        else:
+            orphan = update.get("full_video")
+    if orphan:
+        path = safe_local_file(OUTPUTS, orphan)
+        if path is not None and path.is_file():
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------- 🤖 短片 Agent
@@ -2223,10 +2327,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/jobs/cancel":
                 return self.send_json(cancel_job(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/delete":
-                job_id = self.body_json()["id"]
-                with lock:
-                    save_json(JOBS_PATH, [j for j in load_json(JOBS_PATH, []) if j["id"] != job_id])
-                return self.send_json({"ok": True})
+                return self.send_json(delete_job(cfg, self.body_json()["id"]))
             if url.path == "/api/config":
                 new = self.body_json()
                 save_config(new)
