@@ -43,7 +43,7 @@
 
 ### 2. 从上到下执行 ①②③
 
-- **①** 先检查 GPU 与驱动，不符合就直接停下、不会安装任何东西；通过才安装 ComfyUI（CUDA 13 版 PyTorch、节点管理器、[ListHelper](https://github.com/dseditor/ComfyUI-ListHelper) 节点组）。
+- **①** 先检查 GPU 与驱动，不符合就直接停下、不会安装任何东西；通过后安装 ComfyUI、节点管理器和 [ListHelper](https://github.com/dseditor/ComfyUI-ListHelper)。依赖优先由 `uv` 合并安装，已有 CUDA 13 版 PyTorch 时会跳过重装。
 - **②** 在后台启动 ComfyUI。
 - **③** 用 Colab 内置代理开启界面：下方出现的链接显示成 `localhost` 也没关系，**直接点它**。
 
@@ -58,7 +58,9 @@
 
 ![下载模型](docs/images/04_download_models.png)
 
-`USE_DRIVE_CACHE` 默认不勾：直接从 Hugging Face 下载最快。只有撞到 HF 流量上限时才勾选，改从「我的云端硬盘/H3_models」复制（第一次会顺便存一份）。
+片场监视器显示每个文件的估算体积、状态与耗时。模型通过 `hf_xet` 并发下载，最多同时传输三个文件。开启 `USE_DRIVE_CACHE` 后优先从「我的云端硬盘/H3_models」复制，缺失文件从 Hugging Face 下载后写回 Drive。
+
+下载前按本次缺失文件核算空间，并预留 6 GiB。切换模型时可勾选 `CLEAN_OTHER_MODELS`，先删除 `diffusion_models/` 目录中的其他 `.safetensors` 主模型，再核算空间。
 
 ![从云端硬盘复制](docs/images/05_drive_cache.png)
 
@@ -68,13 +70,13 @@
 
 ### 4b. 数字人版：⑤ 上传照片 → ⑥ 粘贴提示词 → ⑦ 生成
 
-数字人笔记本的 ② 会把工作流放进 ComfyUI 左侧的工作流列表，想看节点可以直接点开。
+数字人笔记本的 ② 会把工作流放进 ComfyUI 左侧的工作流列表。需要将 JSON 拖入界面时，在 ③ 勾选 `DOWNLOAD_WORKFLOW_JSON`。
 
 ![工作流列表](docs/images/06_comfyui_workflow.png)
 
-- **⑤** 上传一张人物照片。
-- **⑥** 执行后下方出现大输入框，把整段提示词直接粘贴进去，并设置秒数（5～15）、分辨率、seed 和采样步数。采样步数默认取 ④ 所选模型的建议值。重新运行此单元格会保留已粘贴的内容。
-- **⑦** 生成，完成后在笔记本里播放并自动下载。
+- **⑤** 上传一张人物照片，核对缩略图、尺寸和宽高比。
+- **⑥** 执行后下方出现大输入框，把整段提示词直接粘贴进去，并设置秒数（5～15）、分辨率、seed 和采样步数。采样步数默认取 ④ 所选模型的建议值。更换主模型后可点击「同步模型推荐步数」。导演台同时显示英文词数与估算分辨率。
+- **⑦** 在拍片监视器中查看队列状态、耗时与随机种子。点击「停止生成」可取消本次任务。完成后在笔记本内播放，取消勾选 `AUTO_DOWNLOAD` 可关闭自动下载。
 
 ![提示词输入框](docs/images/07_prompt_box.png)
 
@@ -96,9 +98,12 @@
 
 `H3_Toybox.ipynb` 跑 ①②③ 三个单元格就好：ComfyUI 只在后台运行，用 Colab 内置代理直接开 H3 Toybox 网页（程序在 `toybox/`，说明在 [`toybox/README.md`](toybox/README.md)）。
 
+- ① 并行拉取六个仓库。② 与其他笔记本共用并发下载、Drive 缓存、磁盘核算和旧主模型清理。
 - 在 ② 选择扩散模型。除扩散模型、文本编码器和两个 VAE 外，还会下载 LoRA、语义桥、潜空间放大器与 9B 提示词改写模型，来源见 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。取消勾选 `INCLUDE_REWRITER` 可省 7 GB。
 - 节点组：T8 audio（语义桥）、SelfLift（两段采样）、H3 Motion Context（延伸视频）。
 - 官方提示词指南不随本 repo 散布，② 会从 MiniMax 官方 repo 下载到 `toybox/guides/`。
+- ③ 根据启动时的主模型自动匹配视频步数：TurboFusion 与 PRISM 为快速 8 步、标准 12 步，Sulphur-3 官方 W4A8 与 Raw INT8 为快速 20 步、标准 24 步。
+- Toybox 网页已内置 HTTP Range 分段流式播放（拖动进度条流畅）、排队/运行中任务真取消、顶栏主模型显示、成品一键下载、`Ctrl+Enter` 提交与窄屏响应式布局。
 - 本地版在 Windows 用 ComfyUI 内嵌 Python 直接跑 `toybox/server.py`；`config.json` 指定 ComfyUI 网址与 input 文件夹。
 
 ---
@@ -138,4 +143,4 @@ python tools/build_notebooks.py
 ```
 
 - `workflows/H3_digital_human.json`：ComfyUI 界面格式工作流
-- `workflows/H3_digital_human_api.json`：API 格式（⑦ 与 skill 用）
+- `workflows/H3_digital_human_api.json`：⑦ 使用的 API 工作流。生成脚本会核对它与 skill 中 API 工作流的核心节点、默认模型、步数与其他字段，允许提示词、照片和输出文件名前缀不同。

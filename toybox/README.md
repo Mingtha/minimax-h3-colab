@@ -2,7 +2,7 @@
 
 一个接在 ComfyUI 后面的 MiniMax H3 网页前端（H3 Studio 改名重做，2026-10-30）。
 
-启动：`start_h3toybox.bat`（需要 ComfyUI 已在 8188 执行），开 http://127.0.0.1:8190
+本地先启动 ComfyUI（端口 8188），再用 ComfyUI 的 Python 执行 `toybox/server.py`，打开 `http://127.0.0.1:8190`。
 
 ## 三种模式
 
@@ -53,11 +53,11 @@ SelfLift 采样器会把 `minimax_keyframes` 缩到低分辨率阶段，所以�
 | 🔌 OpenAI 兼容端点 | 端点网址、密钥（本地服务器可留空）、模型；「验证」送一个极短的 POST 确认端点可用，顺便读 `/models` |
 
 - 三种来源吃的是同一份消息（`rewrite_message()`：system＝官方指南，user＝文字与图片交错）；base 任务的回复一律经过 `normalize_base()`。
-- 密钥只存在服务器的 `config.json`，**不会传回浏览器**（只回 `has_key`）；表单留空＝沿用、按「清除」才会删。
+- 密钥保存在服务器的 `secrets.json`，浏览器只收到 `has_key`；表单留空＝沿用、按「清除」才会删。
 
 ## ⚡ 快速模式（默认开）
 
-SelfLift 两段采样从 12 步（低 6＋高 6）降到 8 步（低 4＋高 4）。步数设置在 `config.json` 的 `steps`。
+SelfLift 默认将步数平分给低分辨率与高分辨率采样，并按当前主模型是否内置加速自动匹配步数：TurboFusion 和 PRISM 默认为快速 8 步、标准 12 步（`steps`），Sulphur-3 官方 W4A8 和 Raw INT8 默认为快速 20 步、标准 24 步（`steps_unaccelerated`）。
 
 ## 📁 素材库文件夹
 
@@ -69,8 +69,7 @@ SelfLift 两段采样从 12 步（低 6＋高 6）降到 8 步（低 4＋高 4�
 API 密钥另外存在 `H3TOYBOX_SECRETS`（默认 `DATA/secrets.json`），不写进 `config.json`。
 启动时 `restore_inputs()` 会把素材库里、但 ComfyUI input 文件夹缺的文件补回去（新的运行时 input 是空的）。
 
-Colab 版 ③ 默认 `SAVE_TO_DRIVE`：DATA＝「我的云端硬盘/H3Toybox」，ComfyUI 的 `output/H3Toybox` 也链接到那里的 `videos/`；
-`SAVE_API_KEYS` 默认不勾，密钥只放在运行时的暂存空间。
+Colab ③ 默认开启 `SAVE_TO_DRIVE`，将数据目录设为「我的云端硬盘/H3Toybox」。ComfyUI 直接写到数据目录下的 `output/`，视频工作流保存到其中的 `H3Toybox/`。`SAVE_API_KEYS` 默认关闭，密钥存放在运行时的暂存空间。
 
 ## 已知
 
@@ -78,6 +77,10 @@ Colab 版 ③ 默认 `SAVE_TO_DRIVE`：DATA＝「我的云端硬盘/H3Toybox」�
 
 ## Colab
 
-repo 根目录的 `H3_Toybox.ipynb`：① 安装 → ② 下载约 50 GB → ③ 启动并用 Colab 内置代理开网页。
-在 ② 的 `MODEL_PRESET` 中可选 Sulphur-3 融合加速版（默认推荐）、官方轻量版 W4A8、官方标准版 Raw INT8 或原版 PRISM INT8。③ 会把本次下载的扩散模型设为主模型。
-Colab 版的 `config.json` 由 ③ 写入（`free_after_rewrite: true`：改写完就卸载 9B 模型，避免和 H3 模型同时占内存）。
+在 `H3_Toybox.ipynb` 按顺序执行 ①②③。
+
+- **① 安装**并行拉取六个仓库，优先用 `uv` 合并安装依赖。
+- **② 下载**从 Hugging Face 同时下载最多三个文件，使用 `hf_xet` 加速。启用 `USE_DRIVE_CACHE` 后优先读取 Drive。下载前核算缺失文件与 6 GiB 余量，勾选 `CLEAN_OTHER_MODELS` 可先清理其他主模型。9B 改写和 P-H3 生图可分别选择是否下载。
+- **③ 启动**通过 Colab 代理打开 Toybox，应用本次选择的主模型和默认步数。L4 运行时向服务传入 `H3TOYBOX_GPU_PROFILE=l4`，9B 模型改写后会卸载以节省内存。
+
+短片 Agent 的「停止」会结束后续分段生成；单个视频/图片任务支持在结果卡片点击「⏹ 停止」取消排队或中断生成，视频播放支持 HTTP Range 分段流式传输与一键下载。

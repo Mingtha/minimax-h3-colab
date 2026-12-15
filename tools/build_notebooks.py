@@ -1,647 +1,1074 @@
 # -*- coding: utf-8 -*-
-"""生成三个 Colab 笔记本（在 repo 根目录执行：python tools/build_notebooks.py）
-  H3_Basic_ComfyUI.ipynb   基础：ComfyUI＋H3 模型组，不带工作流
-  H3_Digital_Human.ipynb   数字人：基础＋工作流＋上传照片／粘贴提示词／生成
-  H3_Toybox.ipynb          Toybox：通过网页前端生成图片和视频
-修改笔记本时，请编辑此脚本并重新生成。"""
-import json, os
+"""生成 H3 Colab 笔记本。修改本文件后运行 python tools/build_notebooks.py。"""
+from __future__ import annotations
+
+import json
 from pathlib import Path
 from pprint import pformat
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.chdir(ROOT)
-api = json.loads(Path('workflows/H3_digital_human_api.json').read_text(encoding='utf-8'))
-fix_src = Path('tools/userdata_slash_fix.py').read_text(encoding='utf-8')
-ui_wf = Path('workflows/H3_digital_human.json').read_text(encoding='utf-8')
-sample_prompt = api['7']['inputs']['prompt']
-api['7']['inputs']['prompt'] = ''
+ROOT = Path(__file__).resolve().parents[1]
 
-
-def md(s):
-    return {'cell_type': 'markdown', 'metadata': {}, 'source': s}
-
-
-def code(s):
-    return {'cell_type': 'code', 'metadata': {'cellView': 'form'}, 'execution_count': None, 'outputs': [], 'source': s}
-
+API_PATH = ROOT / "workflows/H3_digital_human_api.json"
+SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
+UI_WORKFLOW = (ROOT / "workflows/H3_digital_human.json").read_text(encoding="utf-8")
+API_WORKFLOW = json.loads(API_PATH.read_text(encoding="utf-8"))
+SAMPLE_PROMPT = API_WORKFLOW["7"]["inputs"].get("prompt", "")
+API_WORKFLOW["7"]["inputs"]["prompt"] = ""
+FIX_SRC = (ROOT / "tools/userdata_slash_fix.py").read_text(encoding="utf-8")
 
 MODEL_PRESETS = {
-    'Sulphur-3 融合加速版 (Tri-PRISM TurboFusion INT8，推荐)': ('OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion', 'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors', 6),
-    'Sulphur-3 官方轻量版 (W4A8，10.7 GiB)': ('SulphurAI/Sulphur-3', 'quantized/s3_w4a8.safetensors', 20),
-    'Sulphur-3 官方标准版 (Raw INT8，19.5 GiB)': ('SulphurAI/Sulphur-3', 'quantized/s3_raw_int8.safetensors', 20),
-    '原版 PRISM (INT8，Singularity x 10Eros-Max)': ('OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM', 'Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors', 6),
+    "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
+        "repo": "OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion",
+        "file": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
+        "size_gb": 19.6,
+        "accelerated": True,
+        "steps": 6,
+    },
+    "Sulphur-3 官方轻量版 (W4A8)": {
+        "repo": "SulphurAI/Sulphur-3", "file": "quantized/s3_w4a8.safetensors",
+        "size_gb": 10.7, "accelerated": False, "steps": 20,
+    },
+    "Sulphur-3 官方标准版 (Raw INT8)": {
+        "repo": "SulphurAI/Sulphur-3", "file": "quantized/s3_raw_int8.safetensors",
+        "size_gb": 19.5, "accelerated": False, "steps": 20,
+    },
+    "原版 PRISM (INT8)": {
+        "repo": "OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM",
+        "file": "Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors",
+        "size_gb": 19.0, "accelerated": True, "steps": 6,
+    },
 }
-MODEL_FORM = (
-    f'MODEL_PRESET = {json.dumps(next(iter(MODEL_PRESETS)), ensure_ascii=False)} '
-    f'#@param {json.dumps(list(MODEL_PRESETS), ensure_ascii=False)}\n'
-    f'MODEL_PRESETS = {pformat(MODEL_PRESETS, sort_dicts=False)}\n'
-    'model_repo, model_file, default_steps = MODEL_PRESETS[MODEL_PRESET]\n'
+
+
+def md(source: str) -> dict:
+    return {"cell_type": "markdown", "metadata": {}, "source": source}
+
+
+def code(source: str) -> dict:
+    return {
+        "cell_type": "code", "metadata": {"cellView": "form"},
+        "execution_count": None, "outputs": [], "source": source,
+    }
+
+
+def banner(name: str) -> str:
+    return f"https://raw.githubusercontent.com/Mingtha/minimax-h3-colab/main/docs/banners/{name}.svg"
+
+
+COMMON_UI = r'''# 片场监视器
+from html import escape as _h3_html_escape
+from IPython.display import HTML as _H3HTML, display as _h3_display, update_display as _h3_update
+
+_H3_COLORS = {'ready': '#12A594', 'amber': '#F5A623', 'red': '#E5484D'}
+
+def _h3_escape(value):
+    return _h3_html_escape(str(value))
+
+def _h3_grid(fields):
+    cells = [
+        f'<div style="padding:8px 10px;background:#20232A;border:1px solid #2E333D;min-width:0">'
+        f'<div style="color:#98A1B3">{_h3_escape(label)}</div>'
+        f'<div style="overflow-wrap:anywhere">{_h3_escape(value)}</div></div>'
+        for label, value in fields
+    ]
+    return ('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:4px">'
+            + ''.join(cells) + '</div>')
+
+def _h3_monitor_card(title, body='', state='ready', detail='', progress=None):
+    color = _H3_COLORS[state]
+    bar = ''
+    if progress is not None:
+        percent = max(0, min(100, progress))
+        bar = (f'<div role="progressbar" aria-valuenow="{percent:.0f}" aria-valuemin="0" aria-valuemax="100" '
+               'style="height:6px;background:#2E333D;border-radius:3px;margin:10px 0;overflow:hidden">'
+               f'<div style="width:{percent:.1f}%;height:100%;background:{color}"></div></div>')
+    return (f'<section style="font-family:system-ui,sans-serif;background:#181A1F;color:#F2F4F8;'
+            f'border:1px solid #2E333D;border-top:2px solid {color};border-radius:10px;'
+            'padding:14px 16px;margin:8px 0;line-height:1.5;font-variant-numeric:tabular-nums">'
+            f'<div style="font-size:17px;font-weight:700">{_h3_escape(title)}</div>'
+            f'<div style="color:#98A1B3;margin:4px 0">{detail}</div>{bar}'
+            f'<div style="overflow-wrap:anywhere">{body}</div></section>')
+
+def _h3_render(*args, display_id=None, update=False, **kwargs):
+    card = _H3HTML(_h3_monitor_card(*args, **kwargs))
+    if update:
+        _h3_update(card, display_id=display_id)
+    else:
+        _h3_display(card, display_id=display_id)
+'''
+
+FALLBACK_UI = "if '_h3_render' not in globals():\n" + ''.join(
+    '    ' + line if line.strip() else line for line in COMMON_UI.splitlines(keepends=True)
 )
-MODEL_TABLE = """
-| 扩散模型 | 大小 | 数字人采样步数 |
-|---|---|---|
-| Sulphur-3 融合加速版（Tri-PRISM TurboFusion INT8，推荐） | 19.6 GiB | 6 步 |
-| Sulphur-3 官方轻量版（W4A8，含 RL） | 10.7 GiB | 20 步 |
-| Sulphur-3 官方标准版（Raw INT8，无 RL） | 19.5 GiB | 20 步 |
-| 原版 PRISM（INT8，Singularity x 10Eros-Max） | 19.0 GiB | 6 步 |
 
-"""
-
-TQ = '"' * 3
-cells = [
-    md("""# MiniMax H3 数字人｜Colab 版（一张照片＋一段提示词 → 会说话的视频）
-
-从上到下依次执行。**运行时请选 L4 GPU**（A100 也可以但很耗点数；T4 跑不动）。
-
-| 步骤 | 做什么 | 时间（L4 实测） |
-|---|---|---|
-| ① 检查＋安装 | GPU／驱动不符就停下，不安装；通过才装 ComfyUI＋节点 | 约 1 分钟 |
-| ② 启动 | 在后台启动 ComfyUI，工作流放进列表 | 约 1 分钟 |
-| ③ 开界面 | Colab 内置代理（推荐）；③-b 是 cloudflare 备用 | 数秒 |
-| ④ 下载模型 | 约 37 GB（ComfyUI 确定正常才下载） | 约 1 分钟 |
-| ⑤ 上传照片 | 一张人物照片 | — |
-| ⑥ 粘贴提示词 | 用 H3 提示词 skill 产生后整段粘贴 | — |
-| ⑦ 生成 | 10 秒视频 | 约 4 分钟 |
-
-只想用界面操作节点：跑 ①②③④ 就好。只想用表单生成视频：③ 可以跳过。
-
-**Hugging Face 令牌（建议）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（请用**只读**令牌），并开启「笔记本访问权限」。
-
-**交给桌面版 AI 生成**：跑 ①②③-b④，把 ③-b 的网址交给装了 `h3-colab-digital-human` skill 的 AI（skill 在 repo 的 `skills/`）。
-
-④ 格可选择扩散模型，默认使用 Sulphur-3 融合加速版。下载后会同步更新 ComfyUI 工作流的模型和步数。模型组还包括官方 Qwen3-VL 文本编码器与 VAE。许可协议以各模型来源为准。
-""" + MODEL_TABLE + """最新版：<https://github.com/Mingtha/minimax-h3-colab>"""),
-    code("#@title ① 检查环境＋安装 ComfyUI（GPU 或驱动不符就停下，不会安装）\nFIX_SRC = " + repr(fix_src) + """
-import torch, shutil, subprocess, sys, os
+SERVICE_HELPERS = r'''
+import subprocess
+import time
+import urllib.request
 from pathlib import Path
-if not torch.cuda.is_available():
-    raise RuntimeError('没有 GPU：请到「运行时 → 更改运行时类型」选 L4 GPU，再重新运行此单元格')
-cap = torch.cuda.get_device_capability(0)
-drv = subprocess.run(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], capture_output=True, text=True).stdout.strip()
-print('GPU:', torch.cuda.get_device_name(0), '| capability', cap, '| VRAM', round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1), 'GiB')
-print('驱动:', drv, '| 目前 PyTorch CUDA:', torch.version.cuda, '| 可用磁盘', round(shutil.disk_usage('/content').free / 2**30, 1), 'GiB')
-if cap < (8, 0):
-    raise RuntimeError(f'这张卡（capability {cap}）跑不动 int8 模型，没有安装任何东西。请换 L4（或 A100）再重新运行。')
-if int(drv.split('.')[0]) < 580:
-    raise RuntimeError(f'驱动 {drv} 不支持 CUDA 13（需要 580 以上），没有安装任何东西。请更换运行时（L4）再试。')
-print('✅ 环境检查通过，开始安装')
-# HF 令牌先放进环境变量：之后启动的 ComfyUI（含 ListHelper 的模型下载节点）都会沿用
-try:
-    from google.colab import userdata
-    os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN'); print('已读到 HF_TOKEN')
-except Exception:
-    print('没有设置 HF_TOKEN，之后改用匿名下载（请求过多时可能会限速）')
-COMFY = Path('/content/ComfyUI')
-if not COMFY.exists():
-    subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/Comfy-Org/ComfyUI.git', str(COMFY)], check=True)
-if not (torch.version.cuda or '').startswith('13'):
-    print('安装 CUDA 13 版 PyTorch（int8 ConvRot 权重需要）…')
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'torch', 'torchvision', 'torchaudio',
-                    '--index-url', 'https://download.pytorch.org/whl/cu130'], check=True)
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(COMFY / 'requirements.txt'), 'huggingface_hub', 'hf_xet'], check=True)
-# 预装 ListHelper 节点组（含 ModelDownloader：在界面里从 Hugging Face 抓模型）
-LH = COMFY / 'custom_nodes' / 'ComfyUI-ListHelper'
-if not LH.exists():
-    subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/dseditor/ComfyUI-ListHelper.git', str(LH)], check=True)
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(LH / 'requirements.txt')], check=True)
-# Colab 内置代理（③）会把网址的 %2F 解开，工作流列表点开会 404 → 装一个补路由的小插件
-FIX = COMFY / 'custom_nodes' / 'colab_userdata_slash_fix'
-FIX.mkdir(parents=True, exist_ok=True)
-(FIX / '__init__.py').write_text(FIX_SRC, encoding='utf-8')
-# 节点管理器（ComfyUI-Manager 已并入官方，用 pip 套件＋启动参数 --enable-manager）
-if (COMFY / 'manager_requirements.txt').exists():
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(COMFY / 'manager_requirements.txt')], check=True)
-out = subprocess.run([sys.executable, '-c', 'import torch;print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'],
-                     capture_output=True, text=True)
-print('ComfyUI 会用的 PyTorch：', out.stdout.strip(), out.stderr[-300:])
-"""),
-    code("#@title ② 启动 ComfyUI（后台运行）＋把 H3 数字人工作流放进列表\nUI_WORKFLOW = " + repr(ui_wf) + """
-import subprocess, time, urllib.request, sys
-# --enable-cors-header：经 cloudflare 通道开界面时，浏览器的 Origin（trycloudflare 网址）
-# 跟转进来的 Host（127.0.0.1）对不上，ComfyUI 默认会回 403「拒绝访问」；开这个参数才放行。
-if 'server' in globals() and server.poll() is None:
-    server.terminate(); server.wait(); print('已关闭旧的 ComfyUI，重新启动')
-# --enable-compress-response-body：界面要抓一大包节点列表和前端文件，压缩后走通道快很多。
-# 节点管理器安全等级：normal- ＝可从列表装节点，也可用 Git 网址安装（本地模式下）。
-# 这台 Colab 用完即丢；但 HF_TOKEN 在环境变量里，自定义节点读得到 → HF 令牌请用「只读」的。
-cfg = COMFY / 'user' / '__manager' / 'config.ini'
-cfg.parent.mkdir(parents=True, exist_ok=True)
-if not cfg.exists():
-    cfg.write_text('[default]\\nsecurity_level = normal-\\n', encoding='utf-8')
-# 工作流放进列表（③、③-b 都看得到）；文件名用英文，避免网址编码在代理上出问题
-wf_dir = COMFY / 'user' / 'default' / 'workflows'
-wf_dir.mkdir(parents=True, exist_ok=True)
-(wf_dir / 'H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
-for old_name in ('H3數字人.json', 'H3数字人.json'):
-    old_cn = wf_dir / old_name
-    if old_cn.exists(): old_cn.unlink()
-Path('/content/H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
-log = open('/content/comfyui.log', 'w')
-server = subprocess.Popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188', '--enable-cors-header', '--enable-manager', '--enable-compress-response-body'],
-                          cwd=str(COMFY), stdout=log, stderr=subprocess.STDOUT)
-for i in range(180):
+
+def _h3_tail(log, chars=3000):
     try:
-        urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=2)
-        print('ComfyUI 已启动'); break
-    except Exception:
-        time.sleep(2)
-else:
-    print(open('/content/comfyui.log').read()[-3000:])
-    raise RuntimeError('ComfyUI 没有启动成功，看上面的日志')
-"""),
-    code("""#@title ③ 开启 ComfyUI 界面（推荐：Colab 内置代理，快、稳、网址不外流）
-# 执行后下面会出现一个链接；显示成 localhost 也没关系，直接点它就会开新页面。
-# ⚠️ 开页面的浏览器必须登录「跟这本 Colab 同一个 Google 账号」；账号不同就改用下一个单元格 ③-b。
-from google.colab import output
-output.serve_kernel_port_as_window(8188)
-# 如果左侧工作流列表打不开（404），按下面下载 JSON，直接拖进 ComfyUI 画面就好
-from google.colab import files
-files.download('/content/H3_digital_human.json')
-"""),
-    code("""#@title ③-b（备用）用 cloudflare 网址开界面：浏览器登录的 Google 账号和 Colab 不同时用此单元格
-# 会产生一个 trycloudflare 网址，点开就是 ComfyUI；也是交给桌面版 AI 操作时要给的网址。
-# ⚠️ 网址没有密码，拿到的人都能用你的 GPU —— 不要贴到公开的地方。
-import subprocess, re, time, json, urllib.request
-if not Path('/content/cloudflared').exists():
-    subprocess.run(['wget', '-q', '-O', '/content/cloudflared',
-                    'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64'], check=True)
-    subprocess.run(['chmod', '+x', '/content/cloudflared'], check=True)
-# 通道的输出写进文件，不要接 PIPE：PIPE 没人读会塞满，通道就卡住，网页停在加载画面
-if 'tun' in globals() and tun.poll() is None:
-    tun.terminate(); tun.wait()
-open('/content/cloudflared.log', 'w').close()
-tun = subprocess.Popen(['/content/cloudflared', 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:8188'],
-                       stdout=open('/content/cloudflared.log', 'a'), stderr=subprocess.STDOUT)
-url = None
-for i in range(60):
-    time.sleep(1)
-    m = re.search(r'https://[a-z0-9-]+\\.trycloudflare\\.com', open('/content/cloudflared.log').read())
-    if m:
-        url = m.group(0); break
-print('👉 ComfyUI 界面：', url or '（没拿到网址，看 /content/cloudflared.log）')
-"""),
-    code("""#@title ④ 下载模型（约 37 GB）
-# 默认直接从 Hugging Face 下载（最快）。HF 令牌已在 ① 读入。
-# 只有在 Hugging Face 撞到流量上限时，才勾选 USE_DRIVE_CACHE：
-#   勾选后会从「我的云端硬盘/H3_models」复制（比 HF 慢），云端硬盘没有的文件才去 HF 抓并顺便存一份。
-""" + MODEL_FORM + """USE_DRIVE_CACHE = False  #@param {type:"boolean"}
-from huggingface_hub import hf_hub_download
-import shutil, os
-CACHE = None
-if USE_DRIVE_CACHE:
-    from google.colab import drive
-    drive.mount('/content/drive')
-    CACHE = Path('/content/drive/MyDrive/H3_models'); CACHE.mkdir(parents=True, exist_ok=True)
-files = [
-    (model_repo, model_file, 'diffusion_models'),
-    ('Comfy-Org/MiniMax-H3', 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'text_encoders'),
-    ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_video_vae_int8_convrot.safetensors', 'vae'),
-    ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_audio_vae_fp32.safetensors', 'vae'),
+        with Path(log).open('rb') as handle:
+            handle.seek(max(0, handle.seek(0, 2) - chars))
+            return handle.read().decode('utf-8', errors='replace')
+    except OSError:
+        return '日志文件不存在'
+
+def _h3_online(url):
+    try:
+        with urllib.request.urlopen(url, timeout=2):
+            return True
+    except OSError:
+        return False
+
+def wait_http(url, name, log, proc=None, tries=180):
+    for attempt in range(tries):
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(f'{name} 提前退出（{proc.returncode}）\n{_h3_tail(log)}')
+        if _h3_online(url):
+            return True
+        if attempt + 1 < tries:
+            time.sleep(2)
+    raise RuntimeError(f'{name} 未在限定时间内启动\n{_h3_tail(log)}')
+
+def _h3_popen(args, *, cwd=None, env=None, log_path):
+    with open(log_path, 'w', encoding='utf-8') as handle:
+        return subprocess.Popen(args, cwd=cwd, env=env, stdout=handle, stderr=subprocess.STDOUT)
+
+def _h3_stop(proc):
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+'''
+
+FALLBACK_SERVICE = "if 'wait_http' not in globals():\n" + ''.join(
+    '    ' + line if line.strip() else line for line in SERVICE_HELPERS.splitlines(keepends=True)
+)
+
+MODEL_FORM = """MODEL_PRESET = %s  #@param %s
+MODEL_PRESETS = %s
+MODEL_INFO = MODEL_PRESETS[MODEL_PRESET]
+model_repo, model_file = MODEL_INFO['repo'], MODEL_INFO['file']
+DEFAULT_STEPS = MODEL_INFO['steps']
+""" % (
+    json.dumps(next(iter(MODEL_PRESETS)), ensure_ascii=False),
+    json.dumps(list(MODEL_PRESETS), ensure_ascii=False),
+    pformat(MODEL_PRESETS, sort_dicts=False),
+)
+
+MODEL_TABLE = """<details><summary>展开查看支持模型与体积对照</summary>
+
+| 模型 | 估算体积 | 加速 | 推荐步数 |
+|---|---:|:---:|---:|
+| Sulphur-3 融合加速版 | 19.6 GiB | 是 | 6 |
+| Sulphur-3 官方轻量版 W4A8 | 10.7 GiB | 否 | 20 |
+| Sulphur-3 官方标准版 Raw INT8 | 19.5 GiB | 否 | 20 |
+| 原版 PRISM INT8 | 19.0 GiB | 是 | 6 |
+
+</details>"""
+
+
+def intro(title: str, banner_name: str, rows: str, extra: str = "") -> dict:
+    return md(f"![{title}]({banner(banner_name)})\n\n{rows}\n\n{extra}\n\n{MODEL_TABLE}")
+
+
+ENV_TEMPLATE = r'''#@title ① 检查环境与安装依赖
+import os, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+''' + COMMON_UI + SERVICE_HELPERS + r'''
+
+def _h3_token_state():
+    try:
+        from google.colab import userdata
+        token = userdata.get('HF_TOKEN')
+    except Exception as exc:
+        if type(exc).__name__ == 'NotebookAccessError':
+            return '已配置但未开启笔记本访问权限'
+        return '未配置'
+    if not token:
+        return '未配置'
+    os.environ['HF_TOKEN'] = token
+    return '已读取'
+
+def _h3_require_gpu():
+    import torch
+    steps = ('<ol style="margin:6px 0"><li>打开「运行时 → 断开连接并删除运行时」</li>'
+             '<li>打开「运行时 → 更改运行时类型」，选择 L4 GPU 并保存</li>'
+             '<li>等待 1–3 分钟重新连接，再执行 ①</li></ol>')
+    reason = '没有可用 GPU'
+    if torch.cuda.is_available():
+        cap = torch.cuda.get_device_capability(0)
+        driver = ''
+        if shutil.which('nvidia-smi'):
+            result = subprocess.run(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'],
+                                    capture_output=True, text=True)
+            driver = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ''
+        major = driver.partition('.')[0]
+        if cap >= (8, 0) and major.isdigit() and int(major) >= 580:
+            return torch, cap, driver
+        reason = f'需要算力 8.0 及以上、驱动 580 及以上。当前算力 {cap}，驱动 {driver or "未知"}'
+    _h3_render('运行时不符合要求', _h3_escape(reason) + steps, 'red')
+    raise RuntimeError(reason)
+
+def _h3_ensure_uv():
+    uv = shutil.which('uv')
+    if not uv:
+        try:
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'uv'], check=True)
+        except subprocess.CalledProcessError:
+            print('uv 安装失败，使用 pip 安装依赖')
+        uv = shutil.which('uv')
+    return uv
+
+def _h3_install(requirements, uv=None):
+    args = ['install', '-q']
+    for req in requirements:
+        args.extend(['-r', str(req)])
+    args.extend(['huggingface_hub', 'hf_xet'])
+    cmd = [uv, 'pip', *args, '--python', sys.executable] if uv else [sys.executable, '-m', 'pip', *args]
+    subprocess.run(cmd, check=True)
+
+def _h3_clone_many(repos, comfy, update=False):
+    # 新节点先克隆到旁路目录，避免提前创建 ComfyUI 目录而使主仓库克隆失败。
+    with tempfile.TemporaryDirectory(prefix='h3-repos-', dir=comfy.parent) as staging:
+        def clone(item):
+            url, dest = item
+            if dest.exists():
+                if update:
+                    subprocess.run(['git', '-C', str(dest), 'pull', '--ff-only'], check=True)
+                return None
+            checkout = Path(staging) / dest.name if comfy in dest.parents else dest
+            subprocess.run(['git', 'clone', '--depth', '1', url, str(checkout)], check=True)
+            return (checkout, dest) if checkout != dest else None
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            staged = list(pool.map(clone, repos))
+        for checkout, dest in filter(None, staged):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            checkout.rename(dest)
+
+t0 = time.monotonic()
+torch, CAPABILITY, DRIVER = _h3_require_gpu()
+TOKEN_STATE = _h3_token_state()
+os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
+os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
+COMFY = Path('/content/ComfyUI')
+GPU_NAME = torch.cuda.get_device_name(0)
+COMFY_REPO = ('https://github.com/Comfy-Org/ComfyUI.git', COMFY)
+'''
+
+ENV_INSTALL = r'''
+_h3_clone_many(REPOS, COMFY, update=UPDATE_REPOS)
+uv_bin = _h3_ensure_uv()
+cuda_query = [sys.executable, '-c', 'import torch; print(torch.version.cuda or "")']
+cuda_version = subprocess.check_output(cuda_query, text=True).strip()
+if not cuda_version.startswith('13'):
+    torch_args = ['install', '-q', '--upgrade', 'torch', 'torchvision', 'torchaudio',
+                  '--index-url', 'https://download.pytorch.org/whl/cu130']
+    torch_cmd = [uv_bin, 'pip', *torch_args, '--python', sys.executable] if uv_bin else [sys.executable, '-m', 'pip', *torch_args]
+    subprocess.run(torch_cmd, check=True)
+_h3_install(requirements(), uv=uv_bin)
+cuda_version = subprocess.check_output(cuda_query, text=True).strip()
+if not cuda_version.startswith('13'):
+    _h3_render('PyTorch 安装校验失败', _h3_grid([('PyTorch CUDA', cuda_version or '无')]), 'red')
+    raise RuntimeError('ComfyUI 需要 CUDA 13 版 PyTorch')
+_h3_render('环境就绪', _h3_grid([
+    ('显卡与算力', f'{GPU_NAME} / {CAPABILITY[0]}.{CAPABILITY[1]}'),
+    ('显存与驱动', f'{torch.cuda.get_device_properties(0).total_memory / 2**30:.1f} GiB / {DRIVER}'),
+    ('可用磁盘', f'{shutil.disk_usage("/content").free / 2**30:.1f} GiB'),
+    ('HF 令牌状态', TOKEN_STATE),
+    ('安装耗时', f'{time.monotonic() - t0:.1f} 秒'),
+]))
+'''
+
+
+def env_cell(kind: str) -> str:
+    if kind == 'toybox':
+        return ENV_TEMPLATE + r'''
+REPOS = [COMFY_REPO,
+    ('https://github.com/T8mars/comfyui-minimax-h3-audio-T8', COMFY / 'custom_nodes/minimax-h3-audio-t8'),
+    ('https://github.com/facok/comfyui-SelfLift', COMFY / 'custom_nodes/comfyui-SelfLift'),
+    ('https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context', COMFY / 'custom_nodes/ComfyUI-H3-Motion-Context'),
+    ('https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8', Path('/content/t8-enhancer')),
+    ('https://github.com/Mingtha/minimax-h3-colab.git', Path('/content/minimax-h3-colab')),
 ]
-for repo, name, folder in files:
-    target = COMFY / 'models' / folder / Path(name).name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    cached = CACHE / Path(name).name if CACHE else None
-    if not target.is_file():
-        if cached and cached.is_file():
-            print('从云端硬盘复制', cached.name); shutil.copy(str(cached), str(target))
+APP = Path('/content/minimax-h3-colab/toybox')
+UPDATE_REPOS = True
+
+def requirements():
+    paths = [dest / 'requirements.txt' for _, dest in REPOS[1:4]]
+    return [COMFY / 'requirements.txt', *(p for p in paths if p.is_file())]
+''' + ENV_INSTALL
+    return ENV_TEMPLATE + r'''
+LH = COMFY / 'custom_nodes/ComfyUI-ListHelper'
+REPOS = [COMFY_REPO, ('https://github.com/dseditor/ComfyUI-ListHelper.git', LH)]
+UPDATE_REPOS = False
+
+def requirements():
+    paths = [COMFY / 'requirements.txt', LH / 'requirements.txt']
+    manager = COMFY / 'manager_requirements.txt'
+    if manager.is_file():
+        paths.append(manager)
+    return paths
+''' + ENV_INSTALL + r'''
+FIX = COMFY / 'custom_nodes/colab_userdata_slash_fix'
+FIX.mkdir(parents=True, exist_ok=True)
+(FIX / '__init__.py').write_text(''' + repr(FIX_SRC) + ", encoding='utf-8')\n"
+
+DOWNLOAD_HELPERS = r'''
+from concurrent.futures import ThreadPoolExecutor, wait
+import os, shutil, tempfile, threading, time
+from pathlib import Path
+from uuid import uuid4
+
+def _h3_disk_check(downloads, selected, clean=False):
+    if clean:
+        for old in selected.parent.glob('*.safetensors'):
+            if old != selected and (old.is_file() or old.is_symlink()):
+                old.unlink()
+    missing = [item for item in downloads if not item[2].is_file()]
+    estimate = sum(item[3] for item in missing)
+    free = shutil.disk_usage('/content').free / 2**30
+    if free < estimate + 6:
+        _h3_render('磁盘空间不足', _h3_grid([
+            ('缺失文件', f'{len(missing)} 个，约 {estimate:.1f} GiB'),
+            ('所需空间（含 6 GiB 余量）', f'{estimate + 6:.1f} GiB'), ('当前可用', f'{free:.1f} GiB'),
+        ]), 'red', detail='可以勾选清理其他主模型、关闭可选模型下载，或更换运行时后重试。')
+        raise RuntimeError(f'磁盘空间不足，至少需要 {estimate + 6:.1f} GiB，当前 {free:.1f} GiB')
+    return missing
+
+def _h3_copy(source, target):
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.h3-copy-', delete=False) as handle:
+        staging = Path(handle.name)
+    try:
+        shutil.copyfile(source, staging)
+        staging.replace(target)
+    finally:
+        staging.unlink(missing_ok=True)
+
+def _h3_download(downloads, missing, cache):
+    os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
+    os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
+    from huggingface_hub import hf_hub_download
+
+    started = time.monotonic()
+    display_id = uuid4().hex
+    lock = threading.Lock()
+    missing_targets = {item[2] for item in missing}
+    backfills = [item for item in downloads
+                 if cache is not None and item[2] not in missing_targets and not (cache / item[2].name).is_file()]
+    pending_targets = missing_targets | {item[2] for item in backfills}
+    rows = {target: ('等待' if target in pending_targets else '已存在', None)
+            for _, _, target, _ in downloads}
+    complete = ('已存在', '已下载', 'Drive 缓存', '已写回 Drive')
+
+    def render(state='amber', update=True, detail=''):
+        now = time.monotonic()
+        with lock:
+            snapshot = rows.copy()
+        done = sum(status in complete for status, _ in snapshot.values())
+        fields = []
+        for _, _, target, estimate in downloads:
+            status, timing = snapshot[target]
+            duration = ''
+            if timing is not None:
+                duration = f' / {timing if status in (*complete, "失败") else now - timing:.1f} 秒'
+            fields.append((target.name, f'{estimate:.2f} GiB / {status}{duration}'))
+        title = {'amber': '片场下载监视器', 'ready': '模型就绪', 'red': '模型下载失败'}[state]
+        _h3_render(title, _h3_grid(fields), state,
+                   detail=f'已完成 {done} / {len(rows)}　已用 {now - started:.1f} 秒 {detail}',
+                   progress=100 * done / len(rows), display_id=display_id, update=update)
+
+    def acquire(item):
+        repo, name, target, _ = item
+        target.parent.mkdir(parents=True, exist_ok=True)
+        cached = cache / target.name if cache is not None else None
+        backfill = target not in missing_targets
+        using_cache = cached is not None and cached.is_file()
+        if backfill:
+            stage, result = '写回 Drive', '已写回 Drive'
+        elif using_cache:
+            stage, result = '从 Drive 复制', 'Drive 缓存'
         else:
-            got = Path(hf_hub_download(repo_id=repo, filename=name, local_dir='/content/hf'))
-            shutil.move(str(got), str(target))
-    if cached and not cached.is_file():
-        print('存一份到云端硬盘', cached.name); shutil.copy(str(target), str(cached))
-    print(folder, target.name, f'{target.stat().st_size / 2**30:.1f} GiB')
-SELECTED_UNET = Path(model_file).name
-SELECTED_STEPS = default_steps
-print('🎬 主模型：', SELECTED_UNET, '；采样步数：', SELECTED_STEPS)
-if default_steps > 6:
-    print('所选模型未内置加速，数字人建议采样 20 步。')
-wf_path = COMFY / 'user' / 'default' / 'workflows' / 'H3_digital_human.json'
-if wf_path.is_file():
-    import json
-    wf = json.loads(wf_path.read_text(encoding='utf-8'))
-    nodes = {node['id']: node for node in wf['nodes']}
-    for node_id, index, name, value in ((1, 0, 'unet_name', SELECTED_UNET), (54, 2, 'steps', SELECTED_STEPS)):
+            stage, result = '从 HF 下载', '已下载'
+        start = time.monotonic()
+        with lock:
+            rows[target] = (stage, start)
+        try:
+            if backfill:
+                _h3_copy(target, cached)
+            elif using_cache:
+                _h3_copy(cached, target)
+            else:
+                got = Path(hf_hub_download(repo_id=repo, filename=name, local_dir='/content/hf'))
+                shutil.move(str(got), str(target))
+                if cached is not None and not cached.is_file():
+                    _h3_copy(target, cached)
+        except Exception as exc:
+            with lock:
+                rows[target] = ('失败', time.monotonic() - start)
+            raise RuntimeError(f'{target.name} 下载失败：{exc}') from exc
+        with lock:
+            rows[target] = (result, time.monotonic() - start)
+
+    render(update=False)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            pending = {pool.submit(acquire, item) for item in [*missing, *backfills]}
+            while pending:
+                finished, pending = wait(pending, timeout=1, return_when='FIRST_COMPLETED')
+                for future in finished:
+                    future.result()
+                render()
+    except Exception as exc:
+        render('red', detail=_h3_escape(exc))
+        raise
+    finally:
+        shutil.rmtree('/content/hf', ignore_errors=True)
+    render('ready')
+'''
+
+DOWNLOAD_FORM = r'''#@markdown ### 主模型
+''' + MODEL_FORM + r'''
+#@markdown ### 存储
+#@markdown 启用 Drive 缓存后优先复制已有文件，并将新下载写回「我的云端硬盘/H3_models」。
+USE_DRIVE_CACHE = False  #@param {type:"boolean"}
+#@markdown 勾选后删除 `diffusion_models` 目录里的其他 `.safetensors` 主模型。
+CLEAN_OTHER_MODELS = False  #@param {type:"boolean"}
+'''
+
+BASE_ASSETS = r'''
+COMFY = Path('/content/ComfyUI')
+model_dir = COMFY / 'models'
+common_repo = 'Comfy-Org/MiniMax-H3'
+selected = model_dir / 'diffusion_models' / Path(model_file).name
+assets = [(model_repo, model_file, selected, MODEL_INFO['size_gb'])]
+assets += [(common_repo, name, model_dir / name, size) for name, size in [
+    ('text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 14.62),
+    ('vae/minimax_h3_video_vae_int8_convrot.safetensors', 2.63),
+    ('vae/minimax_h3_audio_vae_fp32.safetensors', 0.57),
+]]
+'''
+
+PH3_ASSETS = (
+    ('loras/p-h3-image_lora_bf16.safetensors', 1.83),
+    ('text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors', 4.78),
+    ('vae/p-h3-image_vae_int8_convrot.safetensors', 2.94),
+)
+REWRITER = 'text_encoders/minimax_h3_rewriter_ref2va_qwen3.5_9b_w4a8.safetensors'
+
+TOY_EXTRA = r'''
+mirror = 'dseditor/minimax-h3-studio-assets'
+assets.append((common_repo, 'loras/pika_h3_flex_ref2va_v1_bf16.safetensors',
+               model_dir / 'loras/pika_h3_flex_ref2va_v1_bf16.safetensors', 1.83))
+assets += [(mirror, name, model_dir / name, size) for name, size in [
+    ('loras/minimax_h3_turbo_v4_step600_ema_DasiwaREF2VAHybridV1_0_curveproj1025_compat_v001.safetensors', 0.75),
+    ('loras/MysticXXX_MMH3-V2.safetensors', 0.17),
+    ('loras/H3_Combat_V2.safetensors', 0.15),
+    ('loras/Motion_Repair.safetensors', 0.15),
+    ('loras/H3_SPEED_slider.safetensors', 0.15),
+    ('semantic_bridge/t8_compat/BUNNY_H3_ActionLogic_Bridge_V1_T8_Compat.safetensors', 0.03),
+    ('latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16_V2.safetensors', 0.65),
+]]
+if INCLUDE_REWRITER:
+    name = ''' + repr(REWRITER) + r'''
+    assets.append((mirror, name, model_dir / name, 6.85))
+if INSTALL_IMAGE:
+    assets += [('PrunaAI/P-H3-Image-Comfy', name, model_dir / name, size) for name, size in ''' + repr(PH3_ASSETS) + r''']
+for name in ('VIDEO_PROMPT_WRITING_GUIDE_ref_en.md', 'VIDEO_PROMPT_WRITING_GUIDE_base_en.md'):
+    assets.append(('MiniMaxAI/MiniMax-H3', 'docs/' + name, Path('/content/minimax-h3-colab/toybox/guides') / name, 0.0))
+'''
+
+WORKFLOW_SYNC = r'''
+import json
+wf_path = COMFY / 'user/default/workflows/H3_digital_human.json'
+if wf_path.is_file() and 'SELECTED_UNET' in globals():
+    workflow = json.loads(wf_path.read_text(encoding='utf-8'))
+    nodes = {node['id']: node for node in workflow['nodes']}
+    for node_id, index, name, value in [(1, 0, 'unet_name', SELECTED_UNET), (54, 2, 'steps', SELECTED_STEPS)]:
         node = nodes[node_id]
         node['widgets_values'][index] = value
         if 'widgets_values_named' in node:
             node['widgets_values_named'][name] = value
-    workflow = json.dumps(wf, ensure_ascii=False, indent=2)
-    wf_path.write_text(workflow, encoding='utf-8')
-    Path('/content/H3_digital_human.json').write_text(workflow, encoding='utf-8')
-"""),
-    code("""#@title ⑤ 上传人物照（一张）
-from google.colab import files
-from IPython.display import Image as _Img, display
-up = files.upload()
-IMAGE_NAME = list(up)[0]
-(COMFY / 'input').mkdir(exist_ok=True)
-(COMFY / 'input' / IMAGE_NAME).write_bytes(up[IMAGE_NAME])
-display(_Img(data=up[IMAGE_NAME], width=320))
-"""),
-    code("#@title ⑥ 粘贴提示词＋设置（执行后下方会出现输入框）\n"
-         "# 执行此单元格后，下面会出现一个大的输入框：把 skill 产生的整段提示词直接粘贴进去就好，\n"
-         "# 不用管引号、换行。粘贴后无需再执行此单元格，直接执行 ⑦。\n"
-         "import ipywidgets as W\n"
-         "from IPython.display import display\n"
-         "SAMPLE_PROMPT = " + repr(sample_prompt) + "\n"
-         """_keep = prompt_box.value if 'prompt_box' in globals() else SAMPLE_PROMPT   # 重新运行此单元格会保留已粘贴的内容
-prompt_box = W.Textarea(value=_keep, placeholder='把整段提示词贴在这里',
-                        layout=W.Layout(width='100%', height='320px'))
-dur_box = W.IntSlider(value=10, min=5, max=15, step=1, description='秒数')
-mp_box = W.FloatText(value=0.4, description='百万像素')
-seed_box = W.IntText(value=-1, description='seed（-1 随机）')
-steps_box = W.IntSlider(value=SELECTED_STEPS if 'SELECTED_STEPS' in globals() else 6, min=4, max=30, step=1, description='采样步数')
-clear_btn = W.Button(description='清空输入框')
-clear_btn.on_click(lambda _: setattr(prompt_box, 'value', ''))
-count = W.HTML()
-def _count(change=None):
-    n = len(prompt_box.value.split())
-    count.value = f'<b>{n}</b> 个英文字（官方建议 350～500）'
-prompt_box.observe(_count, names='value'); _count()
-display(W.VBox([W.HBox([clear_btn, count]), prompt_box, dur_box, mp_box, seed_box, steps_box]))
-"""),
-    code("#@title ⑦ 生成视频\n"
-         "import json, random, time, urllib.request\n"
-         "from IPython.display import Video, display\n"
-         "WORKFLOW = json.loads(" + repr(json.dumps(api, ensure_ascii=False)) + ")\n"
-         """p = json.loads(json.dumps(WORKFLOW))
-PROMPT = prompt_box.value.strip()
-assert PROMPT, '⑥ 的输入框是空的，请先粘贴提示词'
-print('这次送出的提示词开头：', PROMPT[:160].replace(chr(10), ' '), '…（共', len(PROMPT.split()), '字）')
-DURATION_SECONDS, MEGAPIXELS, SEED = dur_box.value, mp_box.value, seed_box.value
-p['7']['inputs']['prompt'] = PROMPT
-p['5']['inputs']['image'] = IMAGE_NAME
-p['56']['inputs']['value'] = int(DURATION_SECONDS)
-p['61']['inputs']['megapixels'] = float(MEGAPIXELS)
-p['54']['inputs']['seed'] = SEED if SEED >= 0 else random.randint(0, 2**50)
-p['1']['inputs']['unet_name'] = SELECTED_UNET if 'SELECTED_UNET' in globals() else p['1']['inputs']['unet_name']
-p['54']['inputs']['steps'] = int(steps_box.value)
-print('🎬 主模型：', p['1']['inputs']['unet_name'], '；采样步数：', p['54']['inputs']['steps'])
-req = urllib.request.Request('http://127.0.0.1:8188/prompt', data=json.dumps({'prompt': p}).encode(),
-                             headers={'Content-Type': 'application/json'})
-try:
-    pid = json.loads(urllib.request.urlopen(req).read())['prompt_id']
-except urllib.error.HTTPError as e:
-    raise RuntimeError(e.read().decode()[:2000])
-t0 = time.time(); print('已送出，生成中…（seed', p['54']['inputs']['seed'], '）')
-while True:
-    time.sleep(10)
-    h = json.loads(urllib.request.urlopen('http://127.0.0.1:8188/history/' + pid).read())
-    if pid in h:
-        st = h[pid]['status']
-        if st.get('status_str') == 'error':
-            print(json.dumps(st, ensure_ascii=False)[:3000]); raise RuntimeError('生成失败')
-        break
-    print(f'  {int(time.time() - t0)} 秒', end='\\r')
-vids = [v for o in h[pid]['outputs'].values() for v in o.get('images', []) + o.get('videos', []) if v['filename'].endswith('.mp4')]
-out = COMFY / 'output' / vids[0]['subfolder'] / vids[0]['filename']
-print(f'完成，{(time.time() - t0) / 60:.1f} 分钟：', out)
-display(Video(str(out), embed=True, width=640))
-from google.colab import files; files.download(str(out))
-"""),
-    code("""#@title 🔍 出问题时跑此单元格：看 GPU 与 ComfyUI 日志
-import subprocess
-print(subprocess.run(['nvidia-smi'], capture_output=True, text=True).stdout)
-log = open('/content/comfyui.log', encoding='utf-8', errors='ignore').read()
-keys = ('error', 'Error', 'int8', 'quant', 'fallback', 'out of memory', 'loaded', 'Prompt executed')
-print('\\n'.join(l for l in log.splitlines() if any(k in l for k in keys))[-4000:])
-"""),
-]
+    text = json.dumps(workflow, ensure_ascii=False, indent=2)
+    wf_path.write_text(text, encoding='utf-8')
+    Path('/content/H3_digital_human.json').write_text(text, encoding='utf-8')
+'''
 
 
-def without(cell, *snippets):
-    """从共用单元格拿掉数字人专用的片段；片段找不到就报错，避免改了上面却静默没拿掉。"""
-    src = cell['source']
-    for s in snippets:
-        assert s in src, '找不到要拿掉的片段：' + s[:60]
-        src = src.replace(s, '')
-    return dict(cell, source=src)
-
-
-HEAD_BASIC = md("""# MiniMax H3｜ComfyUI 基础版（Colab）
-
-在 Colab 上装好 ComfyUI 与 MiniMax H3 模型组，**不带任何工作流**——开好界面后自己拉节点、或拖入自己的工作流学习。
-从上到下依次执行。**运行时请选 L4 GPU**（A100 也可以但很耗点数；T4 跑不动）。
-
-| 步骤 | 做什么 | 时间（L4 实测） |
-|---|---|---|
-| ① 检查＋安装 | GPU／驱动不符就停下，不安装；通过才装 ComfyUI＋节点管理器＋ListHelper | 约 1 分钟 |
-| ② 启动 | 在后台启动 ComfyUI | 约 1 分钟 |
-| ③ 开界面 | Colab 内置代理（推荐）；③-b 是 cloudflare 备用 | 数秒 |
-| ④ 下载模型 | 约 37 GB（ComfyUI 确定正常才下载） | 约 1 分钟 |
-
-想直接做「会说话的数字人」：改开同一个 repo 的 `H3_Digital_Human.ipynb`。
-
-**Hugging Face 令牌（建议）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（请用**只读**令牌），并开启「笔记本访问权限」。
-
-④ 格可选择扩散模型，默认使用 Sulphur-3 融合加速版。模型组还包括官方 Qwen3-VL 文本编码器与 VAE。许可协议以各模型来源为准。
-""" + MODEL_TABLE + """最新版：<https://github.com/Mingtha/minimax-h3-colab>""")
-
-C2_BASIC = without(cells[2],
-    '＋把 H3 数字人工作流放进列表\nUI_WORKFLOW = ' + repr(ui_wf),
-    """# 工作流放进列表（③、③-b 都看得到）；文件名用英文，避免网址编码在代理上出问题
-wf_dir = COMFY / 'user' / 'default' / 'workflows'
-wf_dir.mkdir(parents=True, exist_ok=True)
-(wf_dir / 'H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
-for old_name in ('H3數字人.json', 'H3数字人.json'):
-    old_cn = wf_dir / old_name
-    if old_cn.exists(): old_cn.unlink()
-Path('/content/H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
-""")
-C3_BASIC = without(cells[3], """# 如果左侧工作流列表打不开（404），按下面下载 JSON，直接拖进 ComfyUI 画面就好
-from google.colab import files
-files.download('/content/H3_digital_human.json')
-""")
-
-# ---------------------------------------------------------------- H3 Toybox（网页前端）
-# ComfyUI 只作为后台引擎、不开它的界面；浏览器只开 toybox/ 这个前端（Colab 内置代理）。
-TOYBOX = [
-    md("""# H3 Toybox｜Colab 版（可爱的 MiniMax H3 网页前端）
-
-把想象丢进玩具箱，摇一摇就变成视频 🧸 ComfyUI 只在后台运行，**不用开 ComfyUI 界面**，所有操作都在 H3 Toybox 网页里。
-
-从上到下依次执行。**运行时请选 L4 GPU**（A100 也可以但很耗点数；T4 跑不动）。
-
-| 步骤 | 做什么 |
-|---|---|
-| ① 检查＋安装 | GPU／驱动不符就停下；通过才装 ComfyUI、3 个节点组、H3 Toybox |
-| ② 下载模型 | 约 50 GB（含 7 GB 的提示词改写模型，可以不勾）；勾「加装生图」再多约 10 GB |
-| ③ 启动＋开网页 | 在后台启动 ComfyUI 与 H3 Toybox，用 Colab 内置代理开网页；作品默认存到云端硬盘「H3Toybox」文件夹 |
-| ③-b | 浏览器的 Google 账号和 Colab 不同时，改用 cloudflare 网址 |
-
-**网页里能做的事**
-- 🖼 **图片**（选用）：文生图，或拿最多 8 张图做编辑（换表情、换衣服、换风格、把人放进场景）。用 [P-H3-Image](https://huggingface.co/PrunaAI/P-H3-Image-Comfy) 挂在同一颗 H3 模型上，只多约 10 GB
-- 🤖 **短片 Agent**：一句话规划成多段短片（要先在 ⚙ 设置填 Gemini 密钥）
-- 🧸 **参考生成**：图片 9 张／视频 3 段／音频 3 段当参考，提示词里用 `@图片1` 标记
-- 🎞 **首尾帧**：只放首帧、只放尾帧、或两张都放
-- ✏️ **纯文字**：只靠一段描述
-- 🧵 **延伸视频**：参考视频勾「延伸这段视频」，新片段会从它的最后一帧接下去，并自动接回原片
-- ✨ **提示词改写**：把中文描述扩写成 H3 规格的英文提示词（改写结果默认收起来）。默认用 H3 官方的 9B 改写模型；也可以在 ⚙ 设置改用 **Gemini** 或 **OpenAI 兼容端点**
-- ⚡ **快速模式**（默认开）：8 步出片；关掉是 12 步
-- 📁 **素材库文件夹**：把图片、视频、声音拖进文件夹整理
-- 每个视频都会显示目前做到哪一步、还要多久
-
-**Hugging Face 令牌（建议）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（请用**只读**令牌），并开启「笔记本访问权限」。
-
-② 格可选择扩散模型，默认使用 Sulphur-3 融合加速版。网页「⚙ 设置」可切换已下载的主模型。模型组还包括官方 Qwen3-VL 文字编码器与 VAE；LoRA、语义桥、潜空间放大器与改写模型镜像在 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)（各文件来源见该页）。许可协议以各模型来源为准。
-""" + MODEL_TABLE + """最新版：<https://github.com/Mingtha/minimax-h3-colab>"""),
-    code("""#@title ① 检查环境＋安装 ComfyUI、节点与 H3 Toybox（GPU 或驱动不符就停下，不会安装）
-import torch, shutil, subprocess, sys, os
-from pathlib import Path
-if not torch.cuda.is_available():
-    raise RuntimeError('没有 GPU：请到「运行时 → 更改运行时类型」选 L4 GPU，再重新运行此单元格')
-cap = torch.cuda.get_device_capability(0)
-drv = subprocess.run(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], capture_output=True, text=True).stdout.strip()
-print('GPU:', torch.cuda.get_device_name(0), '| capability', cap, '| VRAM', round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1), 'GiB')
-print('驱动:', drv, '| 可用磁盘', round(shutil.disk_usage('/content').free / 2**30, 1), 'GiB')
-if cap < (8, 0):
-    raise RuntimeError(f'这张卡（capability {cap}）跑不动 int8 模型，没有安装任何东西。请换 L4（或 A100）再重新运行。')
-if int(drv.split('.')[0]) < 580:
-    raise RuntimeError(f'驱动 {drv} 不支持 CUDA 13（需要 580 以上），没有安装任何东西。请更换运行时（L4）再试。')
-if shutil.disk_usage('/content').free < 72 * 2**30:
-    raise RuntimeError('磁盘剩不到 72 GiB，放不下约 60 GB 的模型。请更换运行时。')
-print('✅ 环境检查通过，开始安装')
-try:
-    from google.colab import userdata
-    os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN'); print('已读到 HF_TOKEN')
-except Exception:
-    print('没有设置 HF_TOKEN，之后改用匿名下载（请求过多时可能会限速）')
-
-def clone(url, dest):
-    if not Path(dest).exists():
-        subprocess.run(['git', 'clone', '--depth', '1', url, str(dest)], check=True)
-    else:
-        subprocess.run(['git', '-C', str(dest), 'pull', '--ff-only'], check=False)
-
-COMFY = Path('/content/ComfyUI')
-clone('https://github.com/Comfy-Org/ComfyUI.git', COMFY)
-if not (torch.version.cuda or '').startswith('13'):
-    print('安装 CUDA 13 版 PyTorch（int8 ConvRot 权重需要）…')
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'torch', 'torchvision', 'torchaudio',
-                    '--index-url', 'https://download.pytorch.org/whl/cu130'], check=True)
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(COMFY / 'requirements.txt'), 'huggingface_hub', 'hf_xet'], check=True)
-# 工作流用到的三个节点组（都不会动到 PyTorch）
-NODES = {
-    'minimax-h3-audio-t8': 'https://github.com/T8mars/comfyui-minimax-h3-audio-T8',        # 语义桥 Semantic Bridge
-    'comfyui-SelfLift': 'https://github.com/facok/comfyui-SelfLift',                      # 低分辨率→潜空间放大→高分辨率
-    'ComfyUI-H3-Motion-Context': 'https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context',  # 延伸视频（运动上下文）
-}
-for name, url in NODES.items():
-    clone(url, COMFY / 'custom_nodes' / name)
-# 导演 Skill 只是文字档：放在 custom_nodes 外面，不加载它的节点
-clone('https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8', '/content/t8-enhancer')
-# H3 Toybox 本体
-clone('https://github.com/Mingtha/minimax-h3-colab.git', '/content/minimax-h3-colab')
-APP = Path('/content/minimax-h3-colab/toybox')
-print('ffmpeg:', shutil.which('ffmpeg') or '没有（延伸视频会失败）')
-out = subprocess.run([sys.executable, '-c', 'import torch;print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'],
-                     capture_output=True, text=True)
-print('ComfyUI 会用的 PyTorch：', out.stdout.strip(), out.stderr[-300:])
-print('✅ 安装完成')
-"""),
-    code("""#@title ② 下载模型（约 50 GB）
-# 默认直接从 Hugging Face 下载（最快）。HF 令牌已在 ① 读入。
-# 只有在 Hugging Face 撞到流量上限时，才勾选 USE_DRIVE_CACHE：
-#   勾选后会从「我的云端硬盘/H3_models」复制（比 HF 慢），云端硬盘没有的文件才去 HF 抓并顺便存一份。
-""" + MODEL_FORM + """USE_DRIVE_CACHE = False  #@param {type:"boolean"}
-#@markdown 不勾就少下载 7 GB：网页的本地改写会关掉，可以到 ⚙ 设置改用 Gemini 或 OpenAI 端点改写。
+def download_cell(kind: str) -> str:
+    number = '②' if kind == 'toybox' else '④'
+    result = f'#@title {number} 下载模型\n' + DOWNLOAD_FORM
+    if kind == 'toybox':
+        result += r'''
+#@markdown ### Toybox 可选模型
+#@markdown 9B 本地改写约 7 GiB，P-H3 生图约 10 GiB。
 INCLUDE_REWRITER = True  #@param {type:"boolean"}
-#@markdown 🖼 加装生图（多约 10 GB）：网页的「图片」页面可以文生图、拿最多 8 张图做编辑。挂在同一颗 H3 模型上。
 INSTALL_IMAGE = True  #@param {type:"boolean"}
-from huggingface_hub import hf_hub_download
-import shutil, time
-CACHE = None
+'''
+    result += FALLBACK_UI + DOWNLOAD_HELPERS + BASE_ASSETS
+    if kind == 'toybox':
+        result += TOY_EXTRA
+    result += r'''
+missing = _h3_disk_check(assets, selected, CLEAN_OTHER_MODELS)
+cache = None
 if USE_DRIVE_CACHE:
     from google.colab import drive
     drive.mount('/content/drive')
-    CACHE = Path('/content/drive/MyDrive/H3_models'); CACHE.mkdir(parents=True, exist_ok=True)
-ASSETS = 'dseditor/minimax-h3-studio-assets'
-files = [  # (repo, 文件, 放到 models/ 底下的哪里)
-    (model_repo, model_file, 'diffusion_models'),
-    ('Comfy-Org/MiniMax-H3', 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'text_encoders'),
-    ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_video_vae_int8_convrot.safetensors', 'vae'),
-    ('Comfy-Org/MiniMax-H3', 'vae/minimax_h3_audio_vae_fp32.safetensors', 'vae'),
-    # pika flex Ref2VA（2026-11-04 取代 dmad）：视频与 32×32 TTS 共用这一颗
-    ('Comfy-Org/MiniMax-H3', 'loras/pika_h3_flex_ref2va_v1_bf16.safetensors', 'loras'),
-] + [(ASSETS, f, str(Path(f).parent)) for f in [
-    'loras/minimax_h3_turbo_v4_step600_ema_DasiwaREF2VAHybridV1_0_curveproj1025_compat_v001.safetensors',
-    'loras/MysticXXX_MMH3-V2.safetensors',
-    'loras/H3_Combat_V2.safetensors',
-    'loras/Motion_Repair.safetensors',
-    'loras/H3_SPEED_slider.safetensors',
-    'semantic_bridge/t8_compat/BUNNY_H3_ActionLogic_Bridge_V1_T8_Compat.safetensors',
-    'latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16_V2.safetensors',
-] + (['text_encoders/minimax_h3_rewriter_ref2va_qwen3.5_9b_w4a8.safetensors'] if INCLUDE_REWRITER else [])] + ([
-    ('PrunaAI/P-H3-Image-Comfy', 'loras/p-h3-image_lora_bf16.safetensors', 'loras'),
-    ('PrunaAI/P-H3-Image-Comfy', 'text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors', 'text_encoders'),
-    ('PrunaAI/P-H3-Image-Comfy', 'vae/p-h3-image_vae_int8_convrot.safetensors', 'vae'),
-] if INSTALL_IMAGE else [])
-t0 = time.time()
-for repo, name, folder in files:
-    target = COMFY / 'models' / folder / Path(name).name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    cached = CACHE / Path(name).name if CACHE else None
-    if not target.is_file():
-        if cached and cached.is_file():
-            print('从云端硬盘复制', cached.name); shutil.copy(str(cached), str(target))
-        else:
-            got = Path(hf_hub_download(repo_id=repo, filename=name, local_dir='/content/hf'))
-            shutil.move(str(got), str(target))
-    if cached and not cached.is_file():
-        print('存一份到云端硬盘', cached.name); shutil.copy(str(target), str(cached))
-    print(f'{folder:<28} {target.name[:60]:<60} {target.stat().st_size / 2**30:5.1f} GiB')
-SELECTED_UNET = Path(model_file).name
-print('🎬 主模型：', SELECTED_UNET)
-# 官方提示词写作指南（改写模型照它写）
-GUIDES = APP / 'guides'; GUIDES.mkdir(exist_ok=True)
-for g in ('VIDEO_PROMPT_WRITING_GUIDE_ref_en.md', 'VIDEO_PROMPT_WRITING_GUIDE_base_en.md'):
-    got = Path(hf_hub_download(repo_id='MiniMaxAI/MiniMax-H3', filename='docs/' + g, local_dir='/content/hf'))
-    shutil.copy(str(got), str(GUIDES / g))
-print(f'✅ 下载完成，{(time.time() - t0) / 60:.1f} 分钟')
-"""),
-    code("""#@title ③ 启动 ComfyUI（后台）＋ H3 Toybox，开网页
-# 执行后下面会出现一个链接；显示成 localhost 也没关系，直接点它就会开新页面。
-# ⚠️ 开页面的浏览器必须登录「跟这本 Colab 同一个 Google 账号」；账号不同就改用下一个单元格 ③-b。
-#@markdown **作品存到云端硬盘**：素材库、文件夹、生成的视频、生成日志都放在「我的云端硬盘/H3Toybox」，
-#@markdown 断线或不小心关掉运行时，重开后再跑一次 ①②③ 东西都还在。第一次会跳出授权窗口，按同意即可。
-SAVE_TO_DRIVE = True  #@param {type:"boolean"}
-#@markdown API 密钥也存到云端硬盘（下次不用重贴；但云端硬盘里会有一份密钥档）
-SAVE_API_KEYS = False  #@param {type:"boolean"}
-import subprocess, time, urllib.request, json, sys, os, shutil
-def wait_http(url, name, log, tries=180):
-    for i in range(tries):
-        try:
-            urllib.request.urlopen(url, timeout=2); print(name, '已启动'); return
-        except Exception:
-            time.sleep(2)
-    print(open(log, encoding='utf-8', errors='ignore').read()[-3000:])
-    raise RuntimeError(name + ' 没有启动成功，看上面的日志')
+    cache = Path('/content/drive/MyDrive/H3_models')
+    cache.mkdir(parents=True, exist_ok=True)
+_h3_download(assets, missing, cache)
+SELECTED_UNET, SELECTED_STEPS = selected.name, DEFAULT_STEPS
+'''
+    if kind == 'digital':
+        result += WORKFLOW_SYNC
+    return result
 
-for proc in ('server', 'toybox'):
-    if proc in globals() and globals()[proc].poll() is None:
-        globals()[proc].terminate(); globals()[proc].wait()
-# 作品放哪里：云端硬盘（授权成功）或这台运行时的暂存空间
+COMFY_LAUNCH = r'''
+import sys
+COMFY = Path('/content/ComfyUI')
+_h3_stop(globals().get('server'))
+cfg = COMFY / 'user/__manager/config.ini'
+cfg.parent.mkdir(parents=True, exist_ok=True)
+if not cfg.exists():
+    cfg.write_text('[default]\nsecurity_level = normal-\n', encoding='utf-8')
+'''
+COMFY_PROCESS = r'''
+server = _h3_popen([
+    sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+    '--enable-cors-header', '--enable-manager', '--enable-compress-response-body',
+], cwd=COMFY, log_path='/content/comfyui.log')
+wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log', proc=server)
+_h3_render('ComfyUI 已启动', _h3_grid([('本地端口', 8188)]))
+'''
+
+
+def comfy_launch(digital: bool) -> str:
+    result = '#@title ② 启动 ComfyUI' + (' 与数字人工作流' if digital else '') + '\n'
+    result += FALLBACK_UI + FALLBACK_SERVICE + COMFY_LAUNCH
+    if digital:
+        result += '\nUI_WORKFLOW = ' + repr(UI_WORKFLOW) + r'''
+wf_dir = COMFY / 'user/default/workflows'
+wf_dir.mkdir(parents=True, exist_ok=True)
+(wf_dir / 'H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
+for old_name in ('H3數字人.json', 'H3数字人.json'):
+    (wf_dir / old_name).unlink(missing_ok=True)
+Path('/content/H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
+'''
+        result += WORKFLOW_SYNC
+    return result + COMFY_PROCESS
+
+
+def comfy_interface(digital: bool) -> str:
+    result = '#@title ③ 开启 ComfyUI 界面\n'
+    if digital:
+        result += r'''#@markdown 可选下载数字人工作流 JSON，下载后可拖入 ComfyUI。
+DOWNLOAD_WORKFLOW_JSON = False  #@param {type:"boolean"}
+'''
+    result += FALLBACK_UI + FALLBACK_SERVICE + r'''
+from google.colab import output
+if not _h3_online('http://127.0.0.1:8188/system_stats'):
+    _h3_render('ComfyUI 尚未启动', '请先运行 ②。', 'red')
+    raise RuntimeError('ComfyUI 端口 8188 不可达')
+_h3_render('服务就绪', _h3_grid([('服务', 'ComfyUI'), ('本地端口', 8188)]))
+output.serve_kernel_port_as_window(8188, anchor_text='打开 ComfyUI')
+'''
+    if digital:
+        result += r'''if DOWNLOAD_WORKFLOW_JSON:
+    from google.colab import files
+    files.download('/content/H3_digital_human.json')
+'''
+    return result
+
+
+def cloudflare(port: int, endpoint: str, name: str, step: str) -> str:
+    return ('#@title ③-b Cloudflare 备用隧道\n' + FALLBACK_UI + FALLBACK_SERVICE
+            + f'PORT, HEALTH_PATH, SERVICE_NAME, START_STEP = {port}, {endpoint!r}, {name!r}, {step!r}\n'
+            + r'''
+import re
+import tempfile
+target_url = f'http://127.0.0.1:{PORT}'
+if not _h3_online(target_url + HEALTH_PATH):
+    _h3_render('备用隧道未启动', f'{SERVICE_NAME} 端口 {PORT} 不可达，请先运行 {START_STEP}。', 'red')
+    raise RuntimeError(f'{SERVICE_NAME} 端口 {PORT} 不可达')
+cloudflared = Path('/content/cloudflared')
+if not cloudflared.is_file():
+    with tempfile.TemporaryDirectory(dir=cloudflared.parent) as temp:
+        binary = Path(temp) / cloudflared.name
+        subprocess.run(['wget', '-q', '-O', str(binary),
+                        'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64'], check=True)
+        binary.chmod(0o755)
+        binary.replace(cloudflared)
+_h3_stop(globals().get('tun'))
+tunnel_log = '/content/cloudflared.log'
+tun = _h3_popen([str(cloudflared), 'tunnel', '--no-autoupdate', '--url', target_url], log_path=tunnel_log)
+match = None
+for _ in range(60):
+    if tun.poll() is not None:
+        break
+    match = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', _h3_tail(tunnel_log))
+    if match:
+        break
+    time.sleep(1)
+if not match:
+    _h3_stop(tun)
+    _h3_render('未取得隧道网址', f'<pre>{_h3_escape(_h3_tail(tunnel_log, 1600))}</pre>', 'red')
+    raise RuntimeError('Cloudflare 隧道未返回网址')
+url = match.group(0)
+_h3_render('备用隧道已就绪',
+           f'<a href="{url}" target="_blank" rel="noopener noreferrer" '
+           f'style="display:inline-block;background:#12A594;color:#181A1F;padding:7px 12px;'
+           f'border-radius:5px;font-weight:700;text-decoration:none">打开 {SERVICE_NAME}</a>',
+           detail='网址无密码，请勿外传。')
+''')
+
+DIGITAL_UPLOAD = '#@title ⑤ 上传人物照片\n' + FALLBACK_UI + r'''
+from pathlib import Path
+from io import BytesIO
+from google.colab import files
+from IPython.display import Image as _H3Image, display
+from PIL import Image, UnidentifiedImageError
+
+uploads = files.upload()
+if not uploads:
+    _h3_render('已取消上传', '重新运行 ⑤ 可选择一张人物照片。', 'amber')
+else:
+    filename, data = next(iter(uploads.items()))
+    try:
+        with Image.open(BytesIO(data)) as image:
+            width, height = image.size
+            image.thumbnail((320, 320))
+            thumb = BytesIO()
+            image.convert('RGB').save(thumb, format='PNG')
+    except (UnidentifiedImageError, OSError) as exc:
+        _h3_render('无法读取照片', '请选择可用的图片文件，再运行 ⑤。', 'red')
+        raise RuntimeError('无法读取照片') from exc
+    COMFY = Path('/content/ComfyUI')
+    target = COMFY / 'input' / Path(filename).name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    IMAGE_NAME = target.name
+    IMAGE_INFO = {'name': IMAGE_NAME, 'width': width, 'height': height, 'ratio': width / height}
+    _h3_render('照片已上传', _h3_grid([
+        ('文件名', IMAGE_NAME), ('分辨率', f'{width} × {height}'), ('宽高比', f'{width / height:.2f}:1'),
+    ]))
+    display(_H3Image(data=thumb.getvalue(), format='png'))
+'''
+
+DIGITAL_PROMPT = '#@title ⑥ 导演台提示词与参数\n' + FALLBACK_UI + r'''
+import re
+import ipywidgets as W
+from IPython.display import display
+SAMPLE_PROMPT = ''' + repr(SAMPLE_PROMPT) + r'''
+previous_prompt = prompt_box.value if 'prompt_box' in globals() else SAMPLE_PROMPT
+prompt_box = W.Textarea(value=previous_prompt, placeholder='粘贴英文提示词，台词保留原文',
+                        layout=W.Layout(width='100%', height='280px'))
+control_layout = W.Layout(width='auto')
+dur_box = W.IntSlider(value=10, min=5, max=15, description='时长（秒）', layout=control_layout)
+mp_box = W.FloatText(value=0.4, description='百万像素', layout=control_layout)
+seed_box = W.IntText(value=-1, description='随机种子', layout=control_layout, tooltip='-1 表示随机')
+steps_box = W.IntSlider(value=globals().get('SELECTED_STEPS', 6), min=4, max=30, description='采样步数', layout=control_layout)
+count = W.HTML()
+resolution = W.HTML()
+header = W.HTML()
+picture = globals().get('IMAGE_INFO')
+
+def _update_director(_=None):
+    model = globals().get('SELECTED_UNET', ''' + repr(Path(next(iter(MODEL_PRESETS.values()))['file']).name) + r''')
+    steps = globals().get('SELECTED_STEPS', 6)
+    photo = f"{picture['name']} / {picture['width']} × {picture['height']}" if picture else '等待上传照片'
+    header.value = ('<div style="background:#F6F5F0;border:1px solid #DDD9CE;color:#1B1D22;'
+                    'padding:12px 14px;border-radius:6px;overflow-wrap:anywhere">'
+                    '<strong>导演台提示词与参数</strong>'
+                    f'<div>{_h3_escape(model)} / 推荐 {steps} 步</div><div>{_h3_escape(photo)}</div></div>')
+    words = len(re.findall(r"(?<![\w])[A-Za-z]+(?:['’-][A-Za-z]+)*(?![\w])", prompt_box.value))
+    reached = 350 <= words <= 500
+    color, message = ('#12A594', '已达建议范围') if reached else ('#F5A623', '建议 350–500 词')
+    count.value = (f'<span style="background:#20232A;color:{color};padding:4px 8px;'
+                   f'font-variant-numeric:tabular-nums">{words} 个英文词 / {message}</span>')
+    if 0 < mp_box.value < float('inf'):
+        ratio = picture['ratio'] if picture else 2 / 3
+        area = mp_box.value * 1_000_000
+        if area < float('inf'):
+            width = max(32, 32 * round((area * ratio) ** 0.5 / 32))
+            height = max(32, 32 * round((area / ratio) ** 0.5 / 32))
+            resolution.value = f'{mp_box.value:g} MP 约 {width} × {height}'
+            return
+    resolution.value = '请输入大于 0 的有限数值'
+
+def _sync_steps(_):
+    steps_box.value = globals().get('SELECTED_STEPS', 6)
+    _update_director()
+
+restore = W.Button(description='恢复示例')
+clear = W.Button(description='清空')
+sync = W.Button(description='同步模型推荐步数', layout=W.Layout(width='auto'))
+restore.on_click(lambda _: setattr(prompt_box, 'value', SAMPLE_PROMPT))
+clear.on_click(lambda _: setattr(prompt_box, 'value', ''))
+sync.on_click(_sync_steps)
+prompt_box.observe(_update_director, names='value')
+mp_box.observe(_update_director, names='value')
+_update_director()
+controls = W.GridBox([dur_box, W.VBox([mp_box, resolution]), seed_box, steps_box],
+                     layout=W.Layout(grid_template_columns='repeat(auto-fit,minmax(260px,1fr))', grid_gap='6px'))
+display(W.VBox([header, W.HBox([restore, clear, sync], layout=W.Layout(flex_flow='row wrap')),
+                prompt_box, count, controls]))
+'''
+
+DIGITAL_GENERATE = r'''#@title ⑦ 生成视频
+#@markdown 视频生成后在本格播放。可关闭自动下载，或点击「停止生成」取消本次任务。
+AUTO_DOWNLOAD = True  #@param {type:"boolean"}
+''' + FALLBACK_UI + r'''
+import asyncio, json, math, random, time, urllib.error, urllib.request
+from pathlib import Path
+from uuid import uuid4
+import ipywidgets as W
+from IPython.display import HTML, Video, display, update_display
+
+def _h3_comfy_json(endpoint, body=None):
+    args = {} if body is None else {'data': json.dumps(body).encode(), 'headers': {'Content-Type': 'application/json'}}
+    req = urllib.request.Request('http://127.0.0.1:8188' + endpoint, **args)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            data = response.read()
+            return json.loads(data) if data else None
+    except urllib.error.HTTPError as exc:
+        with exc:
+            message = exc.read(2400).decode(errors='replace')
+        raise RuntimeError(f'{endpoint} 返回 HTTP {exc.code}\n{message}') from exc
+
+def _h3_start_video(auto_download):
+    if not globals().get('IMAGE_NAME') or 'prompt_box' not in globals():
+        raise RuntimeError('请先运行 ⑤ 上传照片，并运行 ⑥ 设置提示词')
+    prompt = prompt_box.value.strip()
+    if not prompt or not 0 < mp_box.value < math.inf:
+        raise RuntimeError('请输入提示词，并设置有效的百万像素')
+
+    workflow = json.loads(''' + repr(json.dumps(API_WORKFLOW, ensure_ascii=False)) + r''')
+    seed = seed_box.value if seed_box.value >= 0 else random.randint(0, 2**50)
+    workflow['7']['inputs']['prompt'] = prompt
+    workflow['5']['inputs']['image'] = IMAGE_NAME
+    workflow['56']['inputs']['value'] = dur_box.value
+    workflow['61']['inputs']['megapixels'] = mp_box.value
+    workflow['54']['inputs'].update(seed=seed, steps=steps_box.value)
+    if 'SELECTED_UNET' in globals():
+        workflow['1']['inputs']['unet_name'] = SELECTED_UNET
+
+    loop = asyncio.get_running_loop()
+    monitor = W.HTML()
+    stop = W.Button(description='停止生成', button_style='danger', disabled=True)
+    playback_id = uuid4().hex
+    started = time.monotonic()
+    cancel_requested = asyncio.Event()
+
+    def render(title, stage, state='amber', detail=''):
+        monitor.value = _h3_monitor_card(title, _h3_grid([
+            ('阶段', stage), ('已用时间', f'{time.monotonic() - started:.1f} 秒'), ('随机种子', seed),
+        ]), state, detail=_h3_escape(detail))
+
+    async def request(endpoint, body=None):
+        return await asyncio.to_thread(_h3_comfy_json, endpoint, body)
+
+    async def watch():
+        try:
+            pid = (await request('/prompt', {'prompt': workflow}))['prompt_id']
+            stop.disabled = False
+            while True:
+                if cancel_requested.is_set():
+                    # 同时处理排队和运行两种状态，避免影响其他任务。
+                    await request('/queue', {'delete': [pid]})
+                    await request('/interrupt', {'prompt_id': pid})
+                    render('已请求停止生成', '已结束等待')
+                    return
+                entry = (await request('/history/' + pid)).get(pid)
+                if entry is not None:
+                    break
+                queue = await request('/queue')
+                pending = [item[1] for item in queue.get('queue_pending', [])]
+                running = [item[1] for item in queue.get('queue_running', [])]
+                if pid in pending:
+                    stage = f'排队中 / 第 {pending.index(pid) + 1} 位'
+                elif pid in running:
+                    stage = '执行工作流'
+                else:
+                    stage = '等待 ComfyUI 回报结果'
+                render('拍片监视器', stage)
+                try:
+                    await asyncio.wait_for(cancel_requested.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    pass
+
+            status = entry.get('status', {})
+            messages = dict(status.get('messages', []))
+            if 'execution_interrupted' in messages:
+                render('生成已停止', 'ComfyUI 已中断任务')
+                return
+            if status.get('status_str') == 'error' or 'execution_error' in messages:
+                info = messages.get('execution_error', {})
+                node = f"{info.get('node_id', '未知')} {info.get('node_type', '')}".strip()
+                error = info.get('exception_message') or info.get('exception_type') or '请查看排错诊断格'
+                render('生成失败', f'节点 {node}', 'red', error)
+                return
+
+            videos = [file for output in entry.get('outputs', {}).values()
+                      for key in ('images', 'videos', 'gifs') for file in output.get(key, [])
+                      if file.get('type', 'output') == 'output' and file.get('filename', '').lower().endswith('.mp4')]
+            if not videos:
+                raise RuntimeError('ComfyUI 没有返回 MP4 文件')
+            video = videos[0]
+            root = Path('/content/ComfyUI/output').resolve()
+            path = (root / video.get('subfolder', '') / video['filename']).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                raise RuntimeError('找不到 ComfyUI 输出的视频文件')
+            render('拍摄完成', '视频已生成', 'ready', path.name)
+            update_display(Video(str(path), embed=True, width=640), display_id=playback_id)
+            if auto_download:
+                from google.colab import files
+                files.download(str(path))
+        except Exception as exc:
+            render('生成失败', '无法完成任务', 'red', str(exc))
+        finally:
+            stop.disabled = True
+
+    def on_stop(_):
+        stop.disabled = True
+        stop.description = '正在停止'
+        loop.call_soon_threadsafe(cancel_requested.set)
+
+    stop.on_click(on_stop)
+    render('拍片监视器', '提交任务')
+    display(W.VBox([monitor, stop]))
+    display(HTML(''), display_id=playback_id)
+    # 让单元格立即结束，Colab 才能派发停止按钮的消息。
+    return loop.create_task(watch())
+
+if 'VIDEO_TASK' in globals() and not VIDEO_TASK.done():
+    _h3_render('已有生成任务', '请等待当前任务结束，或点击原监视器中的「停止生成」。', 'amber')
+else:
+    VIDEO_TASK = _h3_start_video(AUTO_DOWNLOAD)
+'''
+
+def diagnostic_cell(toybox: bool) -> str:
+    return ('#@title 🔍 片场排错诊断\n' + FALLBACK_UI + FALLBACK_SERVICE
+            + f'CHECK_TOYBOX = {toybox!r}\n' + r'''
+import shutil
+
+services = [('ComfyUI', 8188, '/system_stats', 'server', '/content/comfyui.log')]
+if CHECK_TOYBOX:
+    services.append(('H3 Toybox', 8190, '/api/config', 'toybox', '/content/toybox.log'))
+fields = []
+for name, port, endpoint, variable, log in services:
+    proc = globals().get(variable)
+    process = ('未记录' if proc is None else '运行中' if proc.poll() is None
+               else f'退出（{proc.returncode}）')
+    online = '在线' if _h3_online(f'http://127.0.0.1:{port}{endpoint}') else '离线'
+    fields.append((name, f'进程 {process} / 端口 {port} {online}'))
+gpu = '未检测到 GPU'
+if shutil.which('nvidia-smi'):
+    result = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.used,memory.total',
+                             '--format=csv,noheader'], capture_output=True, text=True)
+    gpu = result.stdout.strip() or gpu
+mem = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines() if ':' in line)
+fields.extend([
+    ('GPU 显存（已用 / 总量）', gpu),
+    ('内存可用', f"{int(mem['MemAvailable'].split()[0]) / 2**20:.1f} GiB"),
+    ('磁盘剩余', f"{shutil.disk_usage('/content').free / 2**30:.1f} GiB"),
+])
+_h3_render('片场诊断', _h3_grid(fields), 'amber')
+keys = ('error', 'traceback', 'out of memory', 'import failed', 'prompt executed', 'fallback')
+for name, _, _, _, log in services:
+    tail = _h3_tail(log, 12000)
+    lines = [line for line in tail.splitlines() if any(key in line.lower() for key in keys)]
+    print(f'\n{name} 日志\n' + ('\n'.join(lines) or tail)[-2200:])
+''')
+
+
+def toy_launch() -> str:
+    presets = {Path(model['file']).name: model['accelerated'] for model in MODEL_PRESETS.values()}
+    return (r'''#@title ③ 启动 ComfyUI 与 H3 Toybox
+#@markdown 素材库、作品与生成记录默认保存在「我的云端硬盘/H3Toybox」。
+SAVE_TO_DRIVE = True  #@param {type:"boolean"}
+#@markdown 勾选后密钥随数据目录保存。
+SAVE_API_KEYS = False  #@param {type:"boolean"}
+''' + FALLBACK_UI + FALLBACK_SERVICE
+            + f'PH3_FILES = {tuple(name for name, _ in PH3_ASSETS)!r}\nREWRITER_FILE = {REWRITER!r}\n'
+            + f'ACCELERATED_MODELS = {pformat(presets, sort_dicts=False)}\n'
+            + r'''
+import json, os, shutil, sys, tempfile
+COMFY = Path('/content/ComfyUI')
+APP = Path('/content/minimax-h3-colab/toybox')
+_h3_stop(globals().get('toybox'))
+_h3_stop(globals().get('server'))
 DATA = Path('/content/h3toybox_data')
 if SAVE_TO_DRIVE:
     try:
         from google.colab import drive
         drive.mount('/content/drive')
         DATA = Path('/content/drive/MyDrive/H3Toybox')
-    except Exception as e:
-        print('⚠️ 没有挂上云端硬盘（', e, '）：这次的作品只存在暂存空间，关掉运行时就会消失')
-DATA.mkdir(parents=True, exist_ok=True)
-# ComfyUI 的输出文件夹直接设在 DATA/output。不能用链接把 output/H3Toybox 接过去：
-# ComfyUI 存档与 /view 都会解开链接检查真实位置，指到 output 外面就报
-# 「Saving image outside the output folder is not allowed」。
+    except Exception as exc:
+        _h3_render('云端硬盘未挂载', _h3_grid([('本次保存目录', DATA), ('挂载错误', exc)]), 'amber')
+
 output_root = DATA / 'output'
-videos, out_dir = output_root / 'H3Toybox', COMFY / 'output' / 'H3Toybox'
+videos = output_root / 'H3Toybox'
 videos.mkdir(parents=True, exist_ok=True)
-# 旧版留下的东西搬过来，以前生成的视频才看得到：DATA/videos、旧链接指向的文件夹、机器上的 output/H3Toybox
 old_dirs = [DATA / 'videos']
-if out_dir.is_symlink():
-    old_dirs.append(out_dir.resolve())
-    out_dir.unlink()
-elif out_dir.is_dir():
-    old_dirs.append(out_dir)
+old_output = COMFY / 'output/H3Toybox'
+if old_output.is_symlink():
+    old_dirs.append(old_output.resolve())
+    old_output.unlink()
+else:
+    old_dirs.append(old_output)
 for old in old_dirs:
     if old.is_dir() and old.resolve() != videos.resolve():
-        for f in old.iterdir():
-            if f.is_file() and not (videos / f.name).exists():
-                shutil.move(str(f), str(videos / f.name))
-# ComfyUI 只当引擎：只听 127.0.0.1，不对外开界面
-server = subprocess.Popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
-                           '--output-directory', str(output_root)],
-                          cwd=str(COMFY), stdout=open('/content/comfyui.log', 'w'), stderr=subprocess.STDOUT)
-wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log')
-print('🎬 视频写到：', videos)
-# H3 Toybox 的 Colab 设置（保留用户在网页设置页改过的内容，只覆写这台机器的路径）
+        for file in old.iterdir():
+            target = videos / file.name
+            if file.is_file() and not target.exists():
+                # Drive 与运行时可能是两个挂载点，写完后再替换目标文件并删除旧文件。
+                with tempfile.TemporaryDirectory(dir=videos) as staging:
+                    copy = Path(staging) / file.name
+                    shutil.copyfile(file, copy)
+                    copy.replace(target)
+                file.unlink()
+
+server = _h3_popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+                    '--output-directory', str(output_root)], cwd=COMFY, log_path='/content/comfyui.log')
+wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log', proc=server)
+
 (COMFY / 'input').mkdir(exist_ok=True)
 cfg_path = DATA / 'config.json'
-cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
+cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}
 cfg.update({
-    'comfy_url': 'http://127.0.0.1:8188',
-    'comfy_input_dir': str(COMFY / 'input'),
-    'skills_dir': '/content/t8-enhancer/directional_skills',
-    'free_after_rewrite': True,   # Colab 内存比较小：改写完就把 9B 模型卸载
+    'comfy_url': 'http://127.0.0.1:8188', 'comfy_input_dir': str(COMFY / 'input'),
+    'skills_dir': '/content/t8-enhancer/directional_skills', 'free_after_rewrite': True,
 })
 cfg.pop('guides', None)
-model_dir = COMFY / 'models' / 'diffusion_models'
-active_unet = next((name for name in (globals().get('SELECTED_UNET'), cfg.get('unet'))
-                    if name and (model_dir / name).is_file()), None)
-if not active_unet:
-    active_unet = next((p.name for p in sorted(model_dir.glob('*.safetensors')) if p.is_file()),
-                       'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors')
-cfg['unet'] = active_unet
-print('🎬 主模型：', active_unet)
-# 🖼 图片页面：Colab 用 P-H3-Image，按实际文件判断是否已安装
-PH3 = ('loras/p-h3-image_lora_bf16.safetensors', 'text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors',
-       'vae/p-h3-image_vae_int8_convrot.safetensors')
-# 🤖 短片 Agent：Colab 上没有本地大模型，默认改走 Gemini（密钥在网页 ⚙ 设置填）
-cfg['agent'] = dict(cfg.get('agent') or {}, provider=(cfg.get('agent') or {}).get('provider', 'gemini'))
-cfg['image'] = dict(cfg.get('image') or {}, engine='ph3',
-                    installed=all((COMFY / 'models' / f).is_file() for f in PH3))
+models = COMFY / 'models'
+model_dir = models / 'diffusion_models'
+installed = {path.name for path in model_dir.glob('*.safetensors') if path.is_file()}
+preferred = (globals().get('SELECTED_UNET'), cfg.get('unet'), *ACCELERATED_MODELS, *sorted(installed))
+active = next((name for name in preferred if name in installed), None)
+if active is None:
+    _h3_render('主模型未安装', '请先运行 ② 下载模型。', 'red')
+    raise RuntimeError('未找到扩散模型')
+accelerated = ACCELERATED_MODELS.get(active, any(word in active.lower() for word in ('turbo', 'prism')))
+step_key = 'steps' if accelerated else 'steps_unaccelerated'
+defaults = {'fast': [8, 4], 'normal': [12, 6]} if accelerated else {'fast': [20, 10], 'normal': [24, 12]}
+step_settings = {**defaults, **(cfg.get(step_key) or {})}
+fast, normal = step_settings['fast'][0], step_settings['normal'][0]
+cfg['unet'] = active
+image_installed = all((models / name).is_file() for name in PH3_FILES)
+rewriter_installed = (models / REWRITER_FILE).is_file()
+agent = cfg.get('agent') or {}
+cfg['agent'] = dict(agent, provider=agent.get('provider', 'gemini'))
+cfg['image'] = dict(cfg.get('image') or {}, engine='ph3', installed=image_installed)
 ph3 = cfg['image'].get('ph3') or {}
-if ph3.get('unet') and not (model_dir / ph3['unet']).is_file():
+if ph3.get('unet') and ph3['unet'] not in installed:
     ph3['unet'] = ''
 cfg['image']['ph3'] = ph3
-print('🖼 生图：', '已安装' if cfg['image']['installed'] else '没有安装（② 勾 INSTALL_IMAGE 才有）')
-cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding='utf-8')
+with tempfile.TemporaryDirectory(dir=DATA, prefix='.config-') as staging:
+    staged_config = Path(staging) / cfg_path.name
+    staged_config.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding='utf-8')
+    staged_config.replace(cfg_path)
 secrets = DATA / 'secrets.json' if SAVE_API_KEYS else Path('/content/h3toybox_secrets.json')
-toybox = subprocess.Popen([sys.executable, 'server.py'], cwd=str(APP),
-                          env=dict(os.environ, H3TOYBOX_PORT='8190', H3TOYBOX_DATA=str(DATA), H3TOYBOX_SECRETS=str(secrets)),
-                          stdout=open('/content/toybox.log', 'w'), stderr=subprocess.STDOUT)
-wait_http('http://127.0.0.1:8190/api/config', 'H3 Toybox', '/content/toybox.log', tries=30)
-print('📁 作品存放位置：', DATA)
+env = dict(os.environ, H3TOYBOX_PORT='8190', H3TOYBOX_DATA=str(DATA), H3TOYBOX_SECRETS=str(secrets))
+gpu = globals().get('GPU_NAME', '')
+if not gpu:
+    gpu = subprocess.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'],
+                         capture_output=True, text=True).stdout
+if 'L4' in gpu:
+    env['H3TOYBOX_GPU_PROFILE'] = 'l4'
+toybox = _h3_popen([sys.executable, 'server.py'], cwd=APP, env=env, log_path='/content/toybox.log')
+wait_http('http://127.0.0.1:8190/api/config', 'H3 Toybox', '/content/toybox.log', proc=toybox, tries=30)
+rewriter_enabled = rewriter_installed and (cfg.get('rewriter') or {}).get('provider', 'local') == 'local'
+_h3_render('启动就绪台', _h3_grid([
+    ('当前主模型', active), ('默认步数', f'{fast} 步（快速）/ {normal} 步'),
+    ('P-H3 生图', '已启用' if image_installed else '未安装'),
+    ('9B 本地改写', '已启用' if rewriter_enabled else '未启用'), ('数据保存目录', DATA),
+]))
 from google.colab import output
-output.serve_kernel_port_as_window(8190, anchor_text='🧸 打开 H3 Toybox')
-"""),
-    code("""#@title ③-b（备用）用 cloudflare 网址开 H3 Toybox：浏览器登录的 Google 账号和 Colab 不同时用此单元格
-# ⚠️ 网址没有密码，拿到的人都能用你的 GPU —— 不要贴到公开的地方。
-import subprocess, re, time
-if not Path('/content/cloudflared').exists():
-    subprocess.run(['wget', '-q', '-O', '/content/cloudflared',
-                    'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64'], check=True)
-    subprocess.run(['chmod', '+x', '/content/cloudflared'], check=True)
-# 通道的输出写进文件，不要接 PIPE：PIPE 没人读会塞满，通道就卡住
-if 'tun' in globals() and tun.poll() is None:
-    tun.terminate(); tun.wait()
-open('/content/cloudflared.log', 'w').close()
-tun = subprocess.Popen(['/content/cloudflared', 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:8190'],
-                       stdout=open('/content/cloudflared.log', 'a'), stderr=subprocess.STDOUT)
-url = None
-for i in range(60):
-    time.sleep(1)
-    m = re.search(r'https://[a-z0-9-]+\\.trycloudflare\\.com', open('/content/cloudflared.log').read())
-    if m:
-        url = m.group(0); break
-print('👉 H3 Toybox：', url or '（没拿到网址，看 /content/cloudflared.log）')
-"""),
-    code("""#@title 🔍 出问题时跑此单元格：看 GPU、ComfyUI 与 H3 Toybox 的日志
-import subprocess
-print(subprocess.run(['nvidia-smi'], capture_output=True, text=True).stdout)
-print(subprocess.run(['free', '-g'], capture_output=True, text=True).stdout)
-log = open('/content/comfyui.log', encoding='utf-8', errors='ignore').read()
-keys = ('error', 'Error', 'Traceback', 'out of memory', 'SelfLift timing] high_resolution total', 'Prompt executed', 'IMPORT FAILED')
-print('\\n'.join(l for l in log.splitlines() if any(k in l for k in keys))[-4000:])
-print('---- H3 Toybox ----')
-print(open('/content/toybox.log', encoding='utf-8', errors='ignore').read()[-2000:])
-"""),
-]
+output.serve_kernel_port_as_window(8190, anchor_text='打开 H3 Toybox')
+''')
 
-NOTEBOOKS = {
-    'H3_Digital_Human.ipynb': cells,
-    'H3_Basic_ComfyUI.ipynb': [HEAD_BASIC, cells[1], C2_BASIC, C3_BASIC, cells[4], cells[5], cells[9]],
-    'H3_Toybox.ipynb': TOYBOX,
-}
-for fname, cs in NOTEBOOKS.items():
-    nb = {'cells': cs,
-          'metadata': {'accelerator': 'GPU', 'colab': {'provenance': [], 'gpuType': 'L4'},
-                       'kernelspec': {'name': 'python3', 'display_name': 'Python 3'}},
-          'nbformat': 4, 'nbformat_minor': 0}
-    Path(fname).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
-    # 自检：每个 code cell 都要能编译
-    for i, c in enumerate(cs):
-        if c['cell_type'] == 'code':
-            compile(c['source'], f'{fname}:cell{i}', 'exec')
-    print('ok', fname, 'cells =', len(cs))
+
+COMFY_STEPS = '''| 步骤 | 操作 |
+|---|---|
+| ① | 检查 L4 GPU 与驱动，安装 ComfyUI 和节点 |
+| ② | 启动后台服务 |
+| ③ | 用 Colab 代理打开 ComfyUI，或用 ③-b 开备用隧道 |
+| ④ | 选择主模型并下载所需文件 |'''
+TOKEN_HINT = '推荐使用 L4 GPU。在左侧「密钥」添加只读 `HF_TOKEN` 并开启笔记本访问权限。'
+
+
+def build_notebooks() -> dict[str, list[dict]]:
+    basic_intro = intro('MiniMax H3 ComfyUI 基础版', 'basic', COMFY_STEPS,
+                        TOKEN_HINT + ' 打开 ComfyUI 后可自行搭建或导入工作流。')
+    digital_intro = intro('MiniMax H3 数字人片场', 'digital_human', COMFY_STEPS + '''
+| ⑤ | 上传一张人物照片 |
+| ⑥ | 粘贴提示词并设置时长、分辨率和步数 |
+| ⑦ | 生成并播放视频，可停止任务或关闭自动下载 |''',
+        TOKEN_HINT + ' 用 ⑤–⑦ 生成时可以跳过 ③。使用桌面 AI skill 时，执行 ①②③-b④ 并将隧道网址交给 AI。')
+    toy_intro = intro('H3 Toybox 影视片场工作台', 'toybox', '''| 步骤 | 操作 |
+|---|---|
+| ① | 检查 L4 GPU 与驱动，并行拉取六个仓库并安装依赖 |
+| ② | 下载选定模型，可选 9B 本地改写与 P-H3 生图 |
+| ③ | 启动后台服务并打开 Toybox，作品默认保存到云端硬盘 |
+| ③-b | Colab 代理无法打开时启用备用隧道 |''',
+        TOKEN_HINT + ' 网页可使用参考生成、首尾帧、视频延伸和短片 Agent。')
+    comfy_tunnel = cloudflare(8188, '/system_stats', 'ComfyUI', '②')
+    basic = [basic_intro, code(env_cell('basic')), code(comfy_launch(False)), code(comfy_interface(False)),
+             code(comfy_tunnel), code(download_cell('basic')), code(diagnostic_cell(False))]
+    digital = [digital_intro, code(env_cell('digital')), code(comfy_launch(True)), code(comfy_interface(True)),
+               code(comfy_tunnel), code(download_cell('digital')), code(DIGITAL_UPLOAD), code(DIGITAL_PROMPT),
+               code(DIGITAL_GENERATE), code(diagnostic_cell(False))]
+    toy = [toy_intro, code(env_cell('toybox')), code(download_cell('toybox')), code(toy_launch()),
+           code(cloudflare(8190, '/api/config', 'H3 Toybox', '③')), code(diagnostic_cell(True))]
+    return {'H3_Basic_ComfyUI.ipynb': basic, 'H3_Digital_Human.ipynb': digital, 'H3_Toybox.ipynb': toy}
+
+
+def validate_workflows() -> None:
+    reference = json.loads(API_PATH.read_text(encoding='utf-8'))
+    skill = json.loads(SKILL_API_PATH.read_text(encoding='utf-8'))
+    required = {'1', '5', '7', '16', '54', '56', '61'}
+    for name, workflow in [('笔记本', reference), ('skill', skill)]:
+        missing = required - workflow.keys()
+        if missing:
+            raise ValueError(f'{name} 工作流缺少核心节点 {sorted(missing)}')
+        for node_id, key in [('1', 'unet_name'), ('54', 'steps')]:
+            if key not in workflow[node_id]['inputs']:
+                raise ValueError(f'{name} 工作流节点 {node_id} 缺少默认值 {key}')
+
+    ignored = {'filename_prefix', 'prompt', 'image'}
+    for workflow in (reference, skill):
+        for node in workflow.values():
+            for field in ignored:
+                node.get('inputs', {}).pop(field, None)
+    if reference != skill:
+        changed = sorted(key for key in reference.keys() | skill.keys() if reference.get(key) != skill.get(key))
+        raise ValueError(f'API 工作流不一致，差异节点 {changed}，请核对默认模型、步数及其他字段')
+
+
+def main() -> None:
+    validate_workflows()
+    print('ok API 工作流一致性')
+    notebooks = build_notebooks()
+    for name, cells in notebooks.items():
+        for index, cell in enumerate(cells):
+            if cell['cell_type'] == 'code':
+                compile(cell['source'], f'{name}:cell{index}', 'exec')
+    for name, cells in notebooks.items():
+        notebook = {'cells': cells, 'metadata': {'accelerator': 'GPU',
+                    'colab': {'provenance': [], 'gpuType': 'L4'},
+                    'kernelspec': {'name': 'python3', 'display_name': 'Python 3'}},
+                    'nbformat': 4, 'nbformat_minor': 0}
+        (ROOT / name).write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+        print('ok', name, 'cells =', len(cells))
+
+
+if __name__ == '__main__':
+    main()
