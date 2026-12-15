@@ -288,20 +288,6 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
 .top:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 .top small { font-weight: 700; font-size: 11px; }
 .media img.result { width: 100%; display: block; border-radius: 12px; }
-[hidden] { display: none !important; }
-
-/* 📁 项目 (CreativeBox) */
-.proj-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 4px; }
-.proj-card { border: 3px solid var(--ink); border-radius: 16px; overflow: hidden; background: #fff; box-shadow: var(--pop); cursor: pointer; transition: transform .1s; }
-.proj-card:hover { transform: translateY(-3px); }
-.proj-card .pc-cover { position: relative; aspect-ratio: 16 / 10; overflow: hidden; display: grid; place-items: center; font-size: 34px;
-  background: repeating-linear-gradient(45deg, #f3eee2 0 12px, #fbf8f0 12px 24px); }
-.proj-card .pc-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.proj-card .pc-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
-.proj-card .pc-body b { font-size: 15px; }
-.proj-card .pc-tags { display: flex; gap: 4px; flex-wrap: wrap; font-size: 11px; font-weight: 800; }
-.proj-card .pc-tags span { border: 1.5px solid var(--ink); border-radius: 999px; padding: 0 6px; background: #f6f2e8; }
-.proj-card.new { display: grid; place-items: center; min-height: 150px; font-weight: 900; color: var(--muted); border-style: dashed; }
 
 /* 🤖 短片 Agent */
 .agent-panel { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }

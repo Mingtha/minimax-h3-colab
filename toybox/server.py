@@ -7,8 +7,8 @@ Modes
   frames  I2VA / FL2VA / L2VA: first frame, last frame, or both (MiniMaxH3ImageToVideo).
   text    T2VA: text only.
 
-Run with ComfyUI's embedded python (stdlib + PIL + av, all already installed):
-    F:\\CUI\\python_embeded\\python.exe -I server.py
+Run with ComfyUI's embedded Python (stdlib + PIL + av, all already installed):
+    python -I server.py
 then open http://127.0.0.1:8190
 """
 import base64
@@ -58,12 +58,12 @@ AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
 DEFAULT_CONFIG = {
     "unet": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
     "comfy_url": "http://127.0.0.1:8188",
-    "comfy_input_dir": r"F:\CUI\ComfyUI\input",
+    "comfy_input_dir": "",
     "guides": {
         "ref": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"),
         "base": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_base_en.md"),
     },
-    "skills_dir": r"F:\CUI\ComfyUI\custom_nodes\minimax-h3-seedance-music3-prompt-enhancer-t8\directional_skills",
+    "skills_dir": "",
     "rewriter": {
         "model": "minimax_h3_rewriter_ref2va_qwen3.5_9b_w4a8.safetensors",
         "thinking": False,
@@ -239,11 +239,20 @@ def save_config(new):
         save_json(SECRETS_PATH, secrets)
 
 
+def comfy_input_dir(cfg, required=False):
+    value = cfg.get("comfy_input_dir")
+    if value and Path(value).is_dir():
+        return Path(value)
+    if required:
+        raise ValueError("找不到 ComfyUI 输入目录，请在 config.json 中将 comfy_input_dir 设为实际的 input 目录")
+    return None
+
+
 def restore_inputs(cfg):
     """Library assets also live in ComfyUI's input folder. A fresh runtime (or a new ComfyUI) starts with
     that folder empty while the library on Drive is intact, so put the copies back before the first job."""
-    inp = Path(cfg["comfy_input_dir"])
-    if not inp.is_dir():
+    inp = comfy_input_dir(cfg)
+    if inp is None:
         return 0
     restored = 0
     for item in library_index():
@@ -563,6 +572,7 @@ def add_asset(cfg, filename, body, folder=None):
     kind = "image" if ext in IMAGE_EXT else "video" if ext in VIDEO_EXT else "audio" if ext in AUDIO_EXT else None
     if kind is None:
         raise ValueError(f"不支持的文件格式：{ext}")
+    inp = comfy_input_dir(cfg, required=True)
     asset_id = uuid.uuid4().hex[:10]
     LIBRARY.mkdir(exist_ok=True)
     stored = LIBRARY / f"{asset_id}{ext}"
@@ -586,7 +596,7 @@ def add_asset(cfg, filename, body, folder=None):
             im.thumbnail((360, 360))
             im.save(thumb, quality=85)
             item["thumb"] = thumb.name
-    shutil.copyfile(stored, Path(cfg["comfy_input_dir"]) / item["comfy_name"])
+    shutil.copyfile(stored, inp / item["comfy_name"])
     with lock:
         index = library_index()
         index.insert(0, item)
@@ -637,7 +647,9 @@ def delete_asset(cfg, asset_id):
     for name in (item["file"], item.get("thumb")):
         if name:
             (LIBRARY / name).unlink(missing_ok=True)
-    (Path(cfg["comfy_input_dir"]) / item["comfy_name"]).unlink(missing_ok=True)
+    inp = comfy_input_dir(cfg)
+    if inp is not None:
+        (inp / item["comfy_name"]).unlink(missing_ok=True)
 
 
 def folder_action(b):
@@ -735,7 +747,7 @@ def extend_source(req):
 def extend_last_frame(cfg, src):
     """Save the source's last frame into ComfyUI's input folder; the new clip continues from it."""
     name = f"h3t_last_{src['id']}.jpg"
-    path = Path(cfg["comfy_input_dir"]) / name
+    path = comfy_input_dir(cfg, required=True) / name
     if not path.exists():
         last_frame(LIBRARY / src["file"]).convert("RGB").save(path, quality=95)
     return {"id": f"last_{src['id']}", "name": "延伸来源最后一帧", "kind": "image", "comfy_name": name,
@@ -775,6 +787,8 @@ def media_path(item):
 
 def load_skills(cfg):
     skills = []
+    if not cfg.get("skills_dir"):
+        return skills
     base = Path(cfg["skills_dir"])
     if base.is_dir():
         for d in sorted(base.iterdir()):
@@ -787,7 +801,7 @@ def skill_text(cfg, skill_id):
     if not skill_id:
         return ""
     path = Path(cfg["skills_dir"]) / skill_id / "SKILL.md"
-    if path.parent.parent != Path(cfg["skills_dir"]) or not path.is_file():
+    if not cfg["skills_dir"] or path.parent.parent != Path(cfg["skills_dir"]) or not path.is_file():
         raise ValueError(f"找不到导演 Skill：{skill_id}")
     return re.sub(r"^---\n.*?\n---\n", "", path.read_text(encoding="utf-8"), flags=re.S).strip()
 
@@ -944,10 +958,11 @@ def rewrite_local(cfg, system, parts, job_id):
     raw = (f"<|im_start|>system\n{system}<|im_end|>\n"
            f"<|im_start|>user\n{body.strip()}<|im_end|>\n<|im_start|>assistant\n")
     raw += "<think>\n" if rw["thinking"] else "<think>\n\n</think>\n\n"
-    inp = Path(cfg["comfy_input_dir"])
+    images = [p for kind, p in parts if kind == "image"]
+    inp = comfy_input_dir(cfg, required=True) if images else None
     wf = {"1": {"class_type": "CLIPLoader", "inputs": {"clip_name": rw["model"], "type": "stable_diffusion", "device": "default"}}}
     batch, names = None, []
-    for n, im in enumerate(p for kind, p in parts if kind == "image"):
+    for n, im in enumerate(images):
         name = f"h3fe_rw_{job_id}_{n}.jpg"
         im.save(inp / name, quality=92)
         names.append(name)
@@ -1271,7 +1286,7 @@ def generate(cfg, req):
     src_job = None
     if src:
         tail = f"h3t_tail_{job_id}.mp4"
-        conform(LIBRARY / src["file"], Path(cfg["comfy_input_dir"]) / tail, *size, src.get("has_audio"),
+        conform(LIBRARY / src["file"], comfy_input_dir(cfg, required=True) / tail, *size, src.get("has_audio"),
                 tail=cfg["extend"]["tail_seconds"])
         src_job = {"tail_name": tail}
     wf, seed = build_generate(cfg, final_text, chosen, task, req, size, src_job)
@@ -1408,8 +1423,10 @@ def rewrite_image_prompt(cfg, tagged, refs):
     provider = rw.get("provider", "local")
     if provider not in ("gemini", "openai"):
         raise ValueError("图片的提示词改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用的改写模型）")
-    spec = Path(cfg["image"]["ph3"]["spec"] if ph3_mode(cfg) else cfg["image"]["spec_edit" if refs else "spec_t2i"]
-                ).read_text(encoding="utf-8")
+    spec_path = Path(cfg["image"]["ph3"]["spec"] if ph3_mode(cfg) else cfg["image"]["spec_edit" if refs else "spec_t2i"])
+    if not spec_path.is_file():
+        raise ValueError(f"找不到图片提示词改写规范文件：{spec_path}")
+    spec = spec_path.read_text(encoding="utf-8")
     system = spec + "\n\nReturn only the final rewritten prompt, nothing else."
     parts = [("text", f"User input: {tagged}\nNumber of input images: {len(refs)}")]
     for i, item in enumerate(refs, 1):
@@ -1514,18 +1531,29 @@ def saved_video(entry):
 
 def finish_extend(cfg, job):
     """Join the conformed source and the new clip into one longer video."""
-    src = asset(job["extend"]["source_id"])
-    OUTPUTS.mkdir(exist_ok=True)
     part = OUTPUTS / f"{job['id']}_part.mp4"
-    comfy_download(cfg, job["video"], part)
     full_src = OUTPUTS / f"{job['id']}_src.mp4"
-    conform(LIBRARY / src["file"], full_src, job["width"], job["height"], src.get("has_audio"))
-    name = f"{job['id']}_full.mp4"
-    join_clips(full_src, part, OUTPUTS / name)
-    for p in (part, full_src):
-        p.unlink(missing_ok=True)
-    (Path(cfg["comfy_input_dir"]) / job["extend"]["tail"]).unlink(missing_ok=True)
-    return name
+    try:
+        src = asset(job["extend"]["source_id"])
+        OUTPUTS.mkdir(exist_ok=True)
+        comfy_download(cfg, job["video"], part)
+        conform(LIBRARY / src["file"], full_src, job["width"], job["height"], src.get("has_audio"))
+        name = f"{job['id']}_full.mp4"
+        join_clips(full_src, part, OUTPUTS / name)
+        return name
+    finally:
+        for path in (part, full_src):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        tail = (job.get("extend") or {}).get("tail")
+        inp = comfy_input_dir(cfg)
+        if tail and inp is not None:
+            try:
+                (inp / tail).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def refresh_jobs(cfg):
@@ -1653,11 +1681,13 @@ def agent_runs():
 def agent_update(run_id, **fields):
     with AGENT_LOCK:
         runs = agent_runs()
+        run = None
         for r in runs:
             if r["id"] == run_id:
                 r.update(fields)
                 run = dict(r)
-        save_json(AGENT_PATH, runs)
+                save_json(AGENT_PATH, runs)
+                break
     return run
 
 

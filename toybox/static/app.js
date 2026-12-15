@@ -10,7 +10,6 @@ const PLACEHOLDER = {
   frames: "描述从首帧走到尾帧之间发生什么（只放一张也可以）。\n例：她放下手上的书，起身走到窗边拉开窗帘，阳光洒进整个房间。",
   text: "用文字描述整段视频：画面、动作、对白、声音。\n例：深夜的便利商店，店员一边打哈欠一边补货，门铃突然响起，一只淋湿的橘猫走了进来。",
   agent: "一句话说你想要的短片，参考图会自动分配到每一段。\n例：@图片1 的少女在月下花田遇见一只迷路的小狐狸，最后抱着它一起回家。\n做好之后，可以在下面用一句话修改（例：第二段改成下雨），只会重做受影响的段落。",
-  projects: "写一句想法、粘贴一份大纲，按「🎬 新建作品」；或点下面的方块继续做已有的作品。\n例：外送员小雨在暴雨夜送餐到顶楼豪宅，开门的是三年前不告而别的前男友阿凯……",
   image: "描述你想要的画面；有参考图就用 @ 标记它们。\n例：@图片1 的女孩穿着 @图片2 的外套，站在雨夜的霓虹街口，回头看镜头。\n画好之后按「🎬 变成视频」，这张图就会直接当首帧动起来。",
 };
 const TASK_NAME = { Ref2VA: "参考", T2VA: "纯文字", I2VA: "首帧", FL2VA: "首尾帧", L2VA: "尾帧", T2I: "文生图", Edit: "参考生图" };
@@ -243,47 +242,19 @@ function setTop(top) {
   for (const b of $("#topTabs").children) b.classList.toggle("active", b.dataset.top === top);
   setMode(top === "video" ? state.videoMode : top);
   if (top === "agent") loadRuns();
-  if (top === "projects") loadProjectGrid();
-}
-
-// ---------------------------------------------------------------- 📁 项目 (CreativeBox: DramaBox lives at ../project/)
-const IN_CREATIVEBOX = location.pathname.startsWith("/create/");
-const projectUrl = hash => "../project/" + (hash ? "#" + hash : "");
-
-async function loadProjectGrid() {
-  let works = [];
-  try { works = await (await fetch("../project/api/home")).json(); } catch (e) { return toast("无法读取项目列表：" + e.message, true); }
-  const R = { script: "剧本", video: "视频剧", radio: "广播剧", avg: "AVG" };
-  const media = (id, rel) => `../project/media/${encodeURIComponent(id)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
-  $("#projGrid").innerHTML = works.map(w => `<div class="proj-card" data-proj="${esc(w.id)}">
-      <div class="pc-cover">${w.cover ? `<img src="${media(w.id, w.cover)}" alt="">` : "🎬"}</div>
-      <div class="pc-body"><b>${esc(w.title)}</b><span class="hint">${w.episodes || "?"} 集 · ${new Date(w.updated * 1000).toLocaleDateString()}</span>
-        <div class="pc-tags">${w.routes.map(r => `<span>${R[r] || r}</span>`).join("")}</div></div></div>`).join("")
-    + `<div class="proj-card new" data-proj-new="1">＋ 新建作品</div>`;
-}
-
-function newProjectFromIdea() {
-  // the idea (and the @ references in the tray) travel to the project home, where the interpretation layer runs
-  const idea = $("#prompt").value.trim();
-  const ids = state.tray.filter(t => assetById(t.id)?.kind !== undefined).map(t => t.id);
-  location.href = projectUrl("new=" + encodeURIComponent(idea) + (ids.length ? "&ids=" + ids.join(",") : ""));
 }
 
 function setMode(mode) {
   state.mode = mode;
-  const isProjects = mode === "projects";
-  if (!PICTURE_TRAY.has(mode) && !isProjects) state.videoMode = mode;
+  if (!PICTURE_TRAY.has(mode)) state.videoMode = mode;
   const isImage = mode === "image", isAgent = mode === "agent";
-  const group = isImage ? "image" : isAgent ? "agent" : isProjects ? "projects" : "video";
-  $("#projPane").hidden = !isProjects;
-  $("#projRow").hidden = !isProjects;
-  document.querySelector(".options").hidden = isProjects;
+  const group = isImage ? "image" : isAgent ? "agent" : "video";
   for (const b of $("#modeTabs").children) b.classList.toggle("active", b.dataset.mode === mode);
   $("#modeTabs").hidden = group !== "video";
   for (const el of document.querySelectorAll(".opt[data-only]")) el.hidden = !el.dataset.only.split(" ").includes(group);
   $("#refArea").hidden = !(mode === "ref" || PICTURE_TRAY.has(mode));
   $("#refHint").innerHTML = REF_HINT[PICTURE_TRAY.has(mode) ? mode : "ref"];
-  $("#rewriteRow").hidden = isAgent || isProjects;
+  $("#rewriteRow").hidden = isAgent;
   $("#agentRow").hidden = !isAgent;
   $("#agentPanel").hidden = !isAgent;
   $("#rewriteBox").hidden = isAgent || !$("#rewriteText").value;
@@ -846,12 +817,6 @@ function bind() {
   for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
   $("#fastMode").addEventListener("change", e => ($("#fastHint").textContent = e.target.checked ? "8 步" : "12 步"));
 
-  $("#projGrid").addEventListener("click", e => {
-    const c = e.target.closest("[data-proj]");
-    if (c) location.href = projectUrl("p=" + encodeURIComponent(c.dataset.proj));
-    if (e.target.closest("[data-proj-new]")) newProjectFromIdea();
-  });
-  $("#btnNewProject").addEventListener("click", newProjectFromIdea);
   $("#topTabs").addEventListener("click", e => { const b = e.target.closest("[data-top]"); if (b && !b.disabled) setTop(b.dataset.top); });
   $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
   $("#libTabs").addEventListener("click", e => {
@@ -979,8 +944,6 @@ function bind() {
 (async function init() {
   bind();
   setMode("ref");
-  document.querySelector(".proj-tab").hidden = !IN_CREATIVEBOX;
-  if (IN_CREATIVEBOX && location.hash === "#projects") setTop("projects");
   try {
     await loadConfig();
     await loadLibrary();
