@@ -51,6 +51,8 @@ STATS_PATH = DATA / "stats.json"
 SECRETS_PATH = Path(os.environ.get("H3TOYBOX_SECRETS") or DATA / "secrets.json")
 PORT = int(os.environ.get("H3TOYBOX_PORT", 8190))
 FPS = 24
+JOIN_CRF = "14"
+SPARSE_ATTENTION_MODES = ("fast", "on", "off")
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
@@ -84,11 +86,13 @@ DEFAULT_CONFIG = {
     # 快速模式 (default on): fewer SelfLift steps, half at low resolution and half at high
     "steps": {"normal": [12, 6], "fast": [8, 4]},
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
+    "sparse_attention": "fast",
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
     "loras": {
         "drama": ["53", "400", "404"],
         "action": ["342", "344", "343"],
+        "disabled": [],
     },
     "intensity_multipliers": {"low": 0.6, "mid": 1.0, "high": 1.3},
     # extension (H3 Motion Context): frames of the source tail pinned into the new clip
@@ -136,7 +140,9 @@ N_UNET = "192"
 N_COND, N_SAMPLER, N_SCHED, N_SHIFT, N_BRIDGE = "265", "397", "261", "333", "402"
 N_VAE, N_AVAE, N_CLIP, N_LEN, N_SECONDS = "36", "37", "38", "250", "259"
 N_DECODE, N_ADECODE = "253", "254"
+N_REF2VA_LORA = "53"
 N_TURBO_LORA = "404"
+N_SPARSE_ATTN = "332"
 PREVIEW_ONLY = ("401", "329", "364", "51", "252")  # ChunkFeedForward + preview override + VHS + sample inputs
 N_IMG_ENC, N_IMG_SAMPLER, N_IMG_SAVE = "ienc", "isamp", "isave"  # node ids of the 🖼 图片 graph
 
@@ -201,6 +207,8 @@ def load_config():
     saved = load_json(CONFIG_PATH, {})
     saved.pop("guide_path", None)  # H3 Studio's single-guide key
     cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
+    if cfg.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
+        cfg["sparse_attention"] = "fast"
     secrets = load_json(SECRETS_PATH, {})
     for a, b in API_KEYS:
         if secrets.get(b):
@@ -235,6 +243,8 @@ def save_config(new):
         if key:
             secrets[b] = key
     stored = deep_merge(load_json(CONFIG_PATH, {}), new)
+    if stored.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
+        stored["sparse_attention"] = "fast"
     for a, b in API_KEYS:  # keys written by older versions into config.json
         stored.get(a, {}).get(b, {}).pop("api_key", None)
     save_json(CONFIG_PATH, stored)
@@ -475,17 +485,22 @@ DEFAULT_STATS = (
 )
 
 
-def is_accelerated_unet(name):
+def describe_unet(name):
     filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return "turbo" in filename or "prism" in filename
+    baked_turbo = "turbo" in filename
+    external_turbo = "prism" in filename and not baked_turbo
+    accelerated = baked_turbo or external_turbo
+    kind = "baked_turbo" if baked_turbo else "external_turbo" if external_turbo else "native"
+    label = {"baked_turbo": "内置 Turbo 加速", "external_turbo": "外挂 Turbo 加速", "native": "原生模型（无加速）"}[kind]
+    return {"accelerated": accelerated, "needs_turbo_lora": external_turbo, "kind": kind, "label": label}
+
+
+def is_accelerated_unet(name):
+    return describe_unet(name)["accelerated"]
 
 
 def needs_turbo_lora(name):
-    """Only non-turbo PRISM checkpoints rely on the external turbo_v4 LoRA (node 404).
-    TurboFusion checkpoints already bake Turbo distillation in; unaccelerated Sulphur-3 checkpoints
-    run native multi-step sampling and must not stack turbo_v4 on top."""
-    filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return "prism" in filename and "turbo" not in filename
+    return describe_unet(name)["needs_turbo_lora"]
 
 
 def resolve_steps(cfg, unet_name, fast, custom_steps=None):
@@ -1238,7 +1253,7 @@ def join_clips(first, second, dest):
     cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
            "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
            "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
-           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
+           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", JOIN_CRF, "-preset", "veryfast",
            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
     subprocess.run(cmd, check=True, capture_output=True)
 
@@ -1264,8 +1279,6 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     width, height = size
     unet_name = req.get("unet") or cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
     wf[N_UNET]["inputs"]["unet_name"] = unet_name
-    if not needs_turbo_lora(unet_name) and N_TURBO_LORA in wf:
-        bypass(wf, N_TURBO_LORA)
 
     if task == "Ref2VA":
         ref = wf[N_COND]["inputs"]
@@ -1322,17 +1335,32 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     wf["sv"] = {"class_type": "SaveVideo", "inputs": {"video": ["cv", 0], "filename_prefix": "H3Toybox/h3t",
                                                       "format": "mp4", "format.codec": "h264"}}
 
-    intensity = req.get("intensity", "off")
-    mult = cfg["intensity_multipliers"].get(intensity)
-    for node_id in cfg["loras"]["action"]:
-        node = wf.get(node_id)
-        if node is None:
+    apply_workflow_modifiers(wf, cfg, unet_name, task, req)
+    return wf, wf[N_SAMPLER]["inputs"]["seed"]
+
+
+def apply_workflow_modifiers(wf, cfg, unet_name, task, req):
+    if not needs_turbo_lora(unet_name) and N_TURBO_LORA in wf:
+        bypass(wf, N_TURBO_LORA)
+    if task != "Ref2VA" and N_REF2VA_LORA in wf:
+        bypass(wf, N_REF2VA_LORA)
+    loras = cfg.get("loras", {})
+    for node_id in loras.get("disabled") or []:
+        if node_id in wf:
+            bypass(wf, node_id)
+    mult = cfg.get("intensity_multipliers", {}).get(req.get("intensity", "off"))
+    for node_id in loras.get("action") or []:
+        if node_id not in wf:
             continue
-        if mult is None:  # intensity off: bypass by rewiring consumers to this LoRA's input model
+        if mult is None:
             bypass(wf, node_id)
         else:
+            node = wf[node_id]
             node["inputs"]["strength_model"] = round(node["inputs"]["strength_model"] * mult, 4)
-    return wf, wf[N_SAMPLER]["inputs"]["seed"]
+    mode = cfg.get("sparse_attention", "fast")
+    fast = bool(req.get("fast", True))
+    if (mode == "off" or (mode == "fast" and not fast)) and N_SPARSE_ATTN in wf:
+        bypass(wf, N_SPARSE_ATTN)
 
 
 def generate(cfg, req):
@@ -1751,6 +1779,7 @@ def _refresh_jobs(cfg):
         except OSError:
             return jobs
         running = {item[1] for item in q.get("queue_running", [])}
+        queued = {item[1] for item in q.get("queue_pending", [])}
         joining = []
         for job in pending:
             entry = history_entry(cfg, job["id"])
@@ -1784,10 +1813,14 @@ def _refresh_jobs(cfg):
                     job["status"] = "done"
             elif job["id"] in running:
                 job["status"] = "running"
+            elif entry is None and job["id"] not in queued and time.time() - float(job.get("created", 0)) > 15:
+                job.update(status="error", error="任务已从 ComfyUI 队列消失（可能因服务重启）", finished=time.time())
+                job.pop("progress", None)
+                clean_extend_tail(cfg, job)
         with lock:
             stored = {j["id"]: j for j in load_json(JOBS_PATH, [])}
             stored.update({j["id"]: j for j in pending if j["id"] in stored})
-            jobs = sorted(stored.values(), key=lambda j: -j["created"])
+            jobs = sorted(stored.values(), key=lambda j: -float(j.get("created", 0)))
             save_json(JOBS_PATH, jobs)
         for job in joining:
             if job["id"] in stored:
@@ -1867,6 +1900,29 @@ AGENT_REVISE = """下面是目前这部短片的规划 JSON。用户想修改：
 AGENT_LOCK = threading.Lock()
 REFRESH_LOCK = threading.Lock()
 AGENT_CANCEL = set()
+
+
+def recover_stale_state(cfg):
+    with lock:
+        jobs = load_json(JOBS_PATH, [])
+        changed = False
+        for job in jobs:
+            if job.get("status") == "joining":
+                job.update(status="error", error="服务重启导致接回原片中断", finished=time.time())
+                job.pop("progress", None)
+                clean_extend_tail(cfg, job)
+                changed = True
+        if changed:
+            save_json(JOBS_PATH, jobs)
+    with AGENT_LOCK:
+        runs = agent_runs()
+        changed = False
+        for run in runs:
+            if run.get("status") in ("queued", "planning", "generating"):
+                run.update(status="error", error="服务重启已中断")
+                changed = True
+        if changed:
+            save_json(AGENT_PATH, runs)
 
 
 def agent_runs():
@@ -2259,14 +2315,20 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/config":
                 wf = json.loads(TEMPLATE_PATH.read_text(encoding="utf-8"))
                 unet = cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
-                loras = [{"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"]}
-                         for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"]
+                unet_info = describe_unet(unet)
+                scope = {N_REF2VA_LORA: "仅参考模式生效", N_TURBO_LORA: "仅非 Turbo 的 PRISM 模型生效"}
+                loras = [
+                    {"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"],
+                     "auto_skip": "当前模型自动跳过" if k == N_TURBO_LORA and not unet_info["needs_turbo_lora"] else "",
+                     "scope_note": scope.get(k, "")}
+                    for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"
+                ]
                 stats = load_json(STATS_PATH, DEFAULT_STATS)
                 return self.send_json({
                     "config": public_config(dict(cfg, unet=unet)), "skills": load_skills(cfg),
                     "aspects": list(ASPECTS), "image_sizes": list(IMAGE_SIZES),
                     "lora_nodes": loras, "rewrite_seconds": stats["rewrite"],
-                    "unet_accelerated": is_accelerated_unet(unet),
+                    "unet_info": unet_info, "unet_accelerated": unet_info["accelerated"],
                     "effective_steps": {"fast": resolve_steps(cfg, unet, True), "normal": resolve_steps(cfg, unet, False)},
                 })
             if url.path == "/api/unets":
@@ -2282,7 +2344,10 @@ class Handler(BaseHTTPRequestHandler):
                         names = names[1].get("options", [])
                     else:
                         break
-                return self.send_json([n for n in names if isinstance(n, str)] if isinstance(names, list) else [])
+                names = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+                if urllib.parse.parse_qs(url.query).get("describe") == ["1"]:
+                    return self.send_json({name: describe_unet(name) for name in names})
+                return self.send_json(names)
             if url.path == "/api/models":
                 info = comfy(cfg, "/object_info/CLIPLoader")
                 names = info["CLIPLoader"]["input"]["required"]["clip_name"][0]
@@ -2363,13 +2428,15 @@ def safe_child(base, rel):
 if __name__ == "__main__":
     LIBRARY.mkdir(parents=True, exist_ok=True)
     OUTPUTS.mkdir(parents=True, exist_ok=True)
-    n = restore_inputs(load_config())
+    cfg = load_config()
+    n = restore_inputs(cfg)
     if n:
         print(f"Restored {n} library files into ComfyUI's input folder")
     # Windows lets a second process bind the same port when SO_REUSEADDR is set; an old server
     # would then keep answering. Refuse instead, so a double start fails loudly.
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    recover_stale_state(cfg)
     MONITOR.start()
     print(f"H3 Toybox running at http://127.0.0.1:{PORT}  (data: {DATA})")
     httpd.serve_forever()

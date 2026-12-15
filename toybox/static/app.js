@@ -24,7 +24,7 @@ const PICTURE_TRAY = new Set(["image", "agent"]);
 const state = {
   library: [], folders: [], folder: null, tray: [], libKind: "all", mode: "ref", first: null, last: null,
   aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K", top: "video", videoMode: "ref",
-  config: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
+  config: null, unetInfo: new Map(), rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
 };
 
 // ------------------------------------------------------------ api
@@ -682,14 +682,19 @@ async function loadConfig() {
 // The rewriter is optional (Colab can skip its 7 GB download): without it, the switch turns off.
 async function checkRewriter() {
   const rw = state.config.config.rewriter;
+  const mode = state.mode;
+  const remote = rw.provider && rw.provider !== "local";
   // pictures are rewritten with Qwen's own spec, which only remote providers run (the local 9B is H3-only)
-  const imageLocal = state.mode === "image" && (rw.provider || "local") === "local";
-  let ok = !imageLocal && rw.provider && rw.provider !== "local";
-  if (!ok && !imageLocal) {
-    let models = [];
-    try { models = await api("api/models"); } catch (e) { return; }
-    ok = models.includes(rw.model);
+  const imageLocal = mode === "image" && !remote;
+  let installed;
+  if (!remote) {
+    let models;
+    try { models = await api("api/models"); } catch (e) { if (!imageLocal) return; }
+    if (state.config.config.rewriter !== rw || state.mode !== mode) return;
+    installed = models?.includes(rw.model);
   }
+  const ok = remote || (!imageLocal && installed);
+  $("#rewriteHintBtn").hidden = installed !== false;
   const sw = $("#useRewrite");
   if (!ok) sw.checked = false;
   else if (sw.disabled) sw.checked = true;
@@ -727,32 +732,50 @@ function modelFilename(name) { return name.split(/[\\/]/).pop(); }
 
 function updateFastHint() {
   if (!state.config) return;
-  const mode = $("#fastMode").checked ? "fast" : "normal";
-  const { effective_steps, unet_accelerated } = state.config;
-  $("#fastHint").textContent = `${effective_steps[mode][0]} 步${unet_accelerated ? "" : "（无加速模型）"}`;
+  const fast = $("#fastMode").checked;
+  const { config, effective_steps } = state.config;
+  const sparse = config.sparse_attention === "on" || (config.sparse_attention === "fast" && fast);
+  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · ${sparse ? "稀疏加速" : "全注意力"}`;
 }
 
-function renderStepInfo() {
-  const { config, effective_steps, unet_accelerated } = state.config;
+function renderModelSettings() {
+  const { config, effective_steps, lora_nodes } = state.config;
   const name = $("#cfgUnet").value;
-  const active = name === config.unet;
-  const accelerated = active ? unet_accelerated : /turbo|prism/i.test(modelFilename(name));
-  const steps = active ? effective_steps : config[accelerated ? "steps" : "steps_unaccelerated"];
+  const info = state.unetInfo.get(name) || state.config.unet_info;
+  if (!info) return;
+  const steps = name === config.unet ? effective_steps : config[info.accelerated ? "steps" : "steps_unaccelerated"];
   $("#cfgModelSteps").textContent =
-    `${accelerated ? "内置加速模型" : "无加速模型"} · 快速 ${steps.fast[0]} 步 · 普通 ${steps.normal[0]} 步`;
+    `${info.label} · 快速 ${steps.fast[0]} 步 · 普通 ${steps.normal[0]} 步`;
+  const turbo = $('[data-lora="404"]');
+  if (turbo) {
+    turbo.disabled = !info.needs_turbo_lora;
+    const badge = $(".lora-skip", turbo.closest(".lora-row"));
+    badge.hidden = !turbo.disabled;
+    badge.textContent = lora_nodes.find(l => l.id === "404").auto_skip || "当前模型自动跳过";
+  }
 }
 
-async function openSettings() {
+async function openSettings(provider) {
   if (!state.config || $("#settings").open) return;
-  const { config: c, lora_nodes } = state.config;
+  const { config: c, lora_nodes, unet_info } = state.config;
   const rw = c.rewriter;
-  const [models, unets] = await Promise.all([
+  const [models, unetInfo] = await Promise.all([
     api("api/models").catch(e => { toast(e.message, true); return []; }),
-    api("api/unets").catch(() => [c.unet]),
+    api("api/unets?describe=1").catch(() => ({})),
   ]);
-  if (c.unet && !unets.includes(c.unet)) unets.unshift(c.unet);
-  $("#cfgUnet").innerHTML = unets.filter(Boolean).map(m => `<option value="${esc(m)}" ${m === c.unet ? "selected" : ""}>${esc(m)}</option>`).join("");
-  renderStepInfo();
+  if ($("#settings").open) return;
+  state.unetInfo = new Map(Object.entries(unetInfo));
+  const unets = [...state.unetInfo.keys()].filter(Boolean);
+  state.unetInfo.set(c.unet, unet_info);
+  const options = names => [...new Set(names.filter(Boolean))].map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+  $("#cfgUnet").innerHTML = options([...(unets.includes(c.unet) ? [] : [c.unet]), ...unets]);
+  $("#cfgUnet").value = c.unet;
+  const ph3 = c.image.ph3.unet || "";
+  const ph3Select = $("#cfgPh3Unet");
+  ph3Select.length = 1;
+  ph3Select.insertAdjacentHTML("beforeend", options([...unets, ph3]));
+  ph3Select.value = ph3;
+  $("#cfgSparse").value = c.sparse_attention;
   if (!models.includes(rw.model)) models.unshift(rw.model);
   $("#cfgModel").innerHTML = models.map(m => `<option ${m === rw.model ? "selected" : ""}>${esc(m)}</option>`).join("");
   $("#cfgThinking").checked = rw.thinking;
@@ -768,12 +791,22 @@ async function openSettings() {
   keyPlaceholder($("#cfgOaKey"), rw.openai.has_key);
   $("#cfgOaModel").value = rw.openai.model || "";
   for (const id of ["#gemResult", "#oaResult"]) { $(id).textContent = ""; $(id).className = "vres"; }
-  showProvider(rw.provider || "local");
+  showProvider(provider || rw.provider || "local");
   $("#cfgUrl").value = c.comfy_url;
-  $("#cfgLoras").innerHTML = lora_nodes.map(l => `
-    <div class="lora-row"><span class="lname" title="${esc(l.name)}">${esc(l.name)} <span class="hint">×${(+l.strength).toFixed(2)}</span></span>
-      <select data-lora="${l.id}"><option value="drama">文戏（常驻）</option><option value="action" ${c.loras.action.includes(l.id) ? "selected" : ""}>动作</option></select></div>`).join("");
+  $("#cfgLoras").innerHTML = lora_nodes.map(l => {
+    const group = (c.loras.disabled || []).includes(l.id) ? "disabled" : (c.loras.action || []).includes(l.id) ? "action" : "drama";
+    return `<div class="lora-row"><div class="lora-details">
+      <div class="lname" title="${esc(l.name)}">${esc(l.name)} <span class="hint">×${(+l.strength).toFixed(2)}</span></div>
+      ${l.scope_note ? `<span class="hint">${esc(l.scope_note)}</span>` : ""}
+      ${l.id === "404" ? `<span class="badge warn lora-skip" hidden></span>` : ""}
+    </div><select data-lora="${l.id}" aria-label="${esc(l.name)}">
+      <option value="drama">文戏（常驻）</option><option value="action" ${group === "action" ? "selected" : ""}>动作</option>
+      <option value="disabled" ${group === "disabled" ? "selected" : ""}>停用</option>
+    </select></div>`;
+  }).join("");
+  renderModelSettings();
   $("#settings").showModal();
+  if (provider === "gemini") $("#cfgGemKey").focus();
 }
 
 function keyValue(el) { return el.dataset.clear ? "__CLEAR__" : el.value.trim(); }
@@ -799,7 +832,8 @@ async function verifyProvider(p) {
 async function saveSettings() {
   const c = structuredClone(state.config.config);
   c.unet = $("#cfgUnet").value || c.unet;
-  if (c.unet !== state.config.config.unet && c.image?.ph3) c.image.ph3.unet = "";
+  c.image.ph3.unet = $("#cfgPh3Unet").value;
+  c.sparse_attention = $("#cfgSparse").value;
   const provider = document.querySelector("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {
     provider, model: $("#cfgModel").value, thinking: $("#cfgThinking").checked, mtp: $("#cfgMtp").value,
@@ -810,7 +844,8 @@ async function saveSettings() {
   });
   c.comfy_url = $("#cfgUrl").value.trim();
   const sel = [...document.querySelectorAll("[data-lora]")];
-  c.loras = { drama: sel.filter(s => s.value === "drama").map(s => s.dataset.lora), action: sel.filter(s => s.value === "action").map(s => s.dataset.lora) };
+  c.loras = { drama: [], action: [], disabled: [] };
+  for (const s of sel) c.loras[s.value].push(s.dataset.lora);
   await api("api/config", c);
   await loadConfig();
   toast("设置已保存");
@@ -877,7 +912,7 @@ function bind() {
   });
   for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
   $("#fastMode").addEventListener("change", updateFastHint);
-  $("#cfgUnet").addEventListener("change", renderStepInfo);
+  $("#cfgUnet").addEventListener("change", renderModelSettings);
   $("#topTabs").addEventListener("click", e => { const b = e.target.closest("[data-top]"); if (b && !b.disabled) setTop(b.dataset.top); });
   $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
   $("#libTabs").addEventListener("click", e => {
@@ -1028,8 +1063,9 @@ function bind() {
     } catch (err) { toast(err.message, true); }
   });
 
-  $("#openSettings").addEventListener("click", openSettings);
-  $("#activeModel").addEventListener("click", openSettings);
+  $("#openSettings").addEventListener("click", () => openSettings());
+  $("#activeModel").addEventListener("click", () => openSettings());
+  $("#rewriteHintBtn").addEventListener("click", () => openSettings("gemini"));
   $("#saveSettings").addEventListener("click", e => { e.preventDefault(); saveSettings().then(() => $("#settings").close()).catch(err => toast(err.message, true)); });
 }
 

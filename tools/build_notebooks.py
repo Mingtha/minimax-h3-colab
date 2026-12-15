@@ -748,8 +748,11 @@ TOY_EXTRA = r'''
 mirror = 'dseditor/minimax-h3-studio-assets'
 assets.append((common_repo, 'loras/pika_h3_flex_ref2va_v1_bf16.safetensors',
                model_dir / 'loras/pika_h3_flex_ref2va_v1_bf16.safetensors', 1.83))
+filename = Path(model_file).name.lower()
+if 'prism' in filename and 'turbo' not in filename:
+    name = 'loras/minimax_h3_turbo_v4_step600_ema_DasiwaREF2VAHybridV1_0_curveproj1025_compat_v001.safetensors'
+    assets.append((mirror, name, model_dir / name, 0.75))
 assets += [(mirror, name, model_dir / name, size) for name, size in [
-    ('loras/minimax_h3_turbo_v4_step600_ema_DasiwaREF2VAHybridV1_0_curveproj1025_compat_v001.safetensors', 0.75),
     ('loras/MysticXXX_MMH3-V2.safetensors', 0.17),
     ('loras/H3_Combat_V2.safetensors', 0.15),
     ('loras/Motion_Repair.safetensors', 0.15),
@@ -1260,8 +1263,10 @@ agent = cfg.get('agent') or {}
 cfg['agent'] = dict(agent, provider=agent.get('provider', 'gemini'))
 cfg['image'] = dict(cfg.get('image') or {}, engine='ph3', installed=image_installed)
 ph3 = cfg['image'].get('ph3') or {}
-if ph3.get('unet') and ph3['unet'] not in installed:
-    ph3['unet'] = ''
+if ph3.get('unet'):
+    ph3_model = Path(ph3['unet'].replace('\\', '/'))
+    if ph3_model.is_absolute() or '..' in ph3_model.parts or not (model_dir / ph3_model).is_file():
+        ph3['unet'] = ''
 cfg['image']['ph3'] = ph3
 with tempfile.TemporaryDirectory(dir=DATA, prefix='.config-') as staging:
     staged_config = Path(staging) / cfg_path.name
