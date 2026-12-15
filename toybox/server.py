@@ -136,6 +136,7 @@ N_UNET = "192"
 N_COND, N_SAMPLER, N_SCHED, N_SHIFT, N_BRIDGE = "265", "397", "261", "333", "402"
 N_VAE, N_AVAE, N_CLIP, N_LEN, N_SECONDS = "36", "37", "38", "250", "259"
 N_DECODE, N_ADECODE = "253", "254"
+N_TURBO_LORA = "404"
 PREVIEW_ONLY = ("401", "329", "364", "51", "252")  # ChunkFeedForward + preview override + VHS + sample inputs
 N_IMG_ENC, N_IMG_SAMPLER, N_IMG_SAVE = "ienc", "isamp", "isave"  # node ids of the 🖼 图片 graph
 
@@ -477,6 +478,14 @@ DEFAULT_STATS = (
 def is_accelerated_unet(name):
     filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     return "turbo" in filename or "prism" in filename
+
+
+def needs_turbo_lora(name):
+    """Only non-turbo PRISM checkpoints rely on the external turbo_v4 LoRA (node 404).
+    TurboFusion checkpoints already bake Turbo distillation in; unaccelerated Sulphur-3 checkpoints
+    run native multi-step sampling and must not stack turbo_v4 on top."""
+    filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "prism" in filename and "turbo" not in filename
 
 
 def resolve_steps(cfg, unet_name, fast, custom_steps=None):
@@ -1253,7 +1262,10 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     for node_id in PREVIEW_ONLY:
         wf.pop(node_id, None)
     width, height = size
-    wf[N_UNET]["inputs"]["unet_name"] = req.get("unet") or cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
+    unet_name = req.get("unet") or cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
+    wf[N_UNET]["inputs"]["unet_name"] = unet_name
+    if not needs_turbo_lora(unet_name) and N_TURBO_LORA in wf:
+        bypass(wf, N_TURBO_LORA)
 
     if task == "Ref2VA":
         ref = wf[N_COND]["inputs"]
