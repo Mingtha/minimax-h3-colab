@@ -101,6 +101,15 @@ FALLBACK_UI = "if '_h3_render' not in globals():\n" + ''.join(
     '    ' + line if line.strip() else line for line in COMMON_UI.splitlines(keepends=True)
 )
 
+ONLINE_HELPER = r'''
+def _h3_online(url):
+    try:
+        with urllib.request.urlopen(url, timeout=2):
+            return True
+    except OSError:
+        return False
+'''
+
 SERVICE_HELPERS = r'''
 import subprocess
 import time
@@ -114,14 +123,7 @@ def _h3_tail(log, chars=3000):
             return handle.read().decode('utf-8', errors='replace')
     except OSError:
         return '日志文件不存在'
-
-def _h3_online(url):
-    try:
-        with urllib.request.urlopen(url, timeout=2):
-            return True
-    except OSError:
-        return False
-
+''' + ONLINE_HELPER + r'''
 def wait_http(url, name, log, proc=None, tries=180):
     for attempt in range(tries):
         if proc is not None and proc.poll() is not None:
@@ -177,8 +179,7 @@ def intro(title: str, banner_name: str, rows: str, extra: str = "") -> dict:
     return md(f"![{title}]({banner(banner_name)})\n\n{rows}\n\n{extra}\n\n{MODEL_TABLE}")
 
 
-ENV_TEMPLATE = r'''#@title ① 检查环境与安装依赖
-import os, shutil, subprocess, sys, tempfile, time
+ENV_TEMPLATE = r'''import os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 ''' + COMMON_UI + SERVICE_HELPERS + r'''
@@ -277,19 +278,24 @@ COMFY_REPO = ('https://github.com/Comfy-Org/ComfyUI.git', COMFY)
 
 ENV_INSTALL = r'''
 _h3_clone_many(REPOS, COMFY, update=UPDATE_REPOS)
-uv_bin = _h3_ensure_uv()
+required_files = requirements()
+env_key = (sys.executable, tuple((path, path.read_bytes()) for path in required_files))
 cuda_query = [sys.executable, '-c', 'import torch; print(torch.version.cuda or "")']
 cuda_version = subprocess.check_output(cuda_query, text=True).strip()
-if not cuda_version.startswith('13'):
-    torch_args = ['install', '-q', '--upgrade', 'torch', 'torchvision', 'torchaudio',
-                  '--index-url', 'https://download.pytorch.org/whl/cu130']
-    torch_cmd = [uv_bin, 'pip', *torch_args, '--python', sys.executable] if uv_bin else [sys.executable, '-m', 'pip', *torch_args]
-    subprocess.run(torch_cmd, check=True)
-_h3_install(requirements(), uv=uv_bin)
-cuda_version = subprocess.check_output(cuda_query, text=True).strip()
+if not REUSE_ENV or globals().get('_h3_installed_env') != env_key or not cuda_version.startswith('13'):
+    uv_bin = _h3_ensure_uv()
+    if not cuda_version.startswith('13'):
+        torch_args = ['install', '-q', '--upgrade', 'torch', 'torchvision', 'torchaudio',
+                      '--index-url', 'https://download.pytorch.org/whl/cu130']
+        torch_cmd = [uv_bin, 'pip', *torch_args, '--python', sys.executable] if uv_bin else [sys.executable, '-m', 'pip', *torch_args]
+        subprocess.run(torch_cmd, check=True)
+    _h3_install(required_files, uv=uv_bin)
+    cuda_version = subprocess.check_output(cuda_query, text=True).strip()
 if not cuda_version.startswith('13'):
     _h3_render('PyTorch 安装校验失败', _h3_grid([('PyTorch CUDA', cuda_version or '无')]), 'red')
     raise RuntimeError('ComfyUI 需要 CUDA 13 版 PyTorch')
+if REUSE_ENV:
+    _h3_installed_env = env_key
 _h3_render('环境就绪', _h3_grid([
     ('显卡与算力', f'{GPU_NAME} / {CAPABILITY[0]}.{CAPABILITY[1]}'),
     ('显存与驱动', f'{torch.cuda.get_device_properties(0).total_memory / 2**30:.1f} GiB / {DRIVER}'),
@@ -312,15 +318,17 @@ REPOS = [COMFY_REPO,
 ]
 APP = Path('/content/minimax-h3-colab/toybox')
 UPDATE_REPOS = True
+REUSE_ENV = True
 
 def requirements():
     paths = [dest / 'requirements.txt' for _, dest in REPOS[1:4]]
     return [COMFY / 'requirements.txt', *(p for p in paths if p.is_file())]
 ''' + ENV_INSTALL
-    return ENV_TEMPLATE + r'''
+    return '#@title ① 检查环境与安装依赖\n' + ENV_TEMPLATE + r'''
 LH = COMFY / 'custom_nodes/ComfyUI-ListHelper'
 REPOS = [COMFY_REPO, ('https://github.com/dseditor/ComfyUI-ListHelper.git', LH)]
 UPDATE_REPOS = False
+REUSE_ENV = False
 
 def requirements():
     paths = [COMFY / 'requirements.txt', LH / 'requirements.txt']
@@ -347,7 +355,7 @@ def _h3_disk_check(downloads, selected, clean=False):
     missing = [item for item in downloads if not item[2].is_file()]
     estimate = sum(item[3] for item in missing)
     free = shutil.disk_usage('/content').free / 2**30
-    if free < estimate + 6:
+    if missing and free < estimate + 6:
         _h3_render('磁盘空间不足', _h3_grid([
             ('缺失文件', f'{len(missing)} 个，约 {estimate:.1f} GiB'),
             ('所需空间（含 6 GiB 余量）', f'{estimate + 6:.1f} GiB'), ('当前可用', f'{free:.1f} GiB'),
@@ -392,23 +400,26 @@ def _h3_download(downloads, missing, cache):
         importlib.invalidate_caches()
     from huggingface_hub import hf_hub_download
     try:
-        from huggingface_hub.utils import disable_progress_bars, is_xet_available
+        from huggingface_hub.utils import disable_progress_bars
         disable_progress_bars()
+    except ImportError:
+        pass
+    try:
+        from huggingface_hub.utils import is_xet_available
+    except ImportError:
+        pass
+    else:
         if hasattr(is_xet_available, 'cache_clear'):
             is_xet_available.cache_clear()
-    except Exception:
-        pass
     supports_tqdm = 'tqdm_class' in inspect.signature(hf_hub_download).parameters
 
     class _UnauthFilter(logging.Filter):
         def filter(self, record):
-            return 'unauthenticated requests' not in record.getMessage()
+            return 'unauthenticated requests' not in record.getMessage().lower()
 
     hf_logger = logging.getLogger('huggingface_hub')
     unauth_filter = _UnauthFilter()
-    hf_logger.addFilter(unauth_filter)
     http_logger = logging.getLogger('huggingface_hub.utils._http')
-    http_logger.addFilter(unauth_filter)
 
     started = time.monotonic()
     display_id = uuid4().hex
@@ -430,15 +441,15 @@ def _h3_download(downloads, missing, cache):
     for _, _, target, estimate in downloads:
         est_bytes = int(estimate * 2**30)
         exists = target not in pending_targets
-        actual = target.stat().st_size if exists and target.is_file() else 0
+        actual = target.stat().st_size if target not in missing_targets and target.is_file() else 0
         total = actual or est_bytes
         rows[target] = {
             'status': '已存在' if exists else '等待',
-            'timing': None,
             'done': total if exists else 0,
             'total': total,
             'exact_total': bool(actual),
-            'rate': '',
+            'rate': 0,
+            'rate_time': started,
             'bars': {},
         }
 
@@ -447,15 +458,13 @@ def _h3_download(downloads, missing, cache):
             def __init__(self, total=None, initial=0, desc='', **kwargs):
                 self._id = id(self)
                 self._is_transfer_only = 'downloading bytes' in str(desc).lower()
-                self._started = time.monotonic()
                 self._last_sync = 0.0
-                self._sample_t = self._started
+                self._sample_t = time.monotonic()
                 self._sample_n = int(initial) if initial else 0
                 self.disable = False
                 self.total = int(total) if total else 0
                 self.n = int(initial) if initial else 0
                 self._transfer_n = 0
-                self._rate = ''
                 self.format_dict = {'rate': None}
                 self._sync(force=True)
 
@@ -465,14 +474,13 @@ def _h3_download(downloads, missing, cache):
                     return
                 self._last_sync = now
                 current = max(self.n, self._transfer_n)
-                speed_text = self._rate
-                if not speed_text and current > 0:
-                    dt = now - self._sample_t
-                    if dt >= 0.4 and current >= self._sample_n:
-                        speed_text = f'{_h3_fmt_bytes((current - self._sample_n) / dt)}/s'
+                rate = None
+                if current > self._sample_n:
+                    elapsed = now - self._sample_t
+                    rate = (current - self._sample_n) / max(elapsed, 0.05)
+                    if elapsed >= 0.4:
                         self._sample_t, self._sample_n = now, current
-                    else:
-                        speed_text = f'{_h3_fmt_bytes(current / max(now - self._started, 0.05))}/s'
+                    self.format_dict['rate'] = rate
                 with lock:
                     rec = rows[target]
                     if self.total and not self._is_transfer_only:
@@ -483,8 +491,8 @@ def _h3_download(downloads, missing, cache):
                     if rec['total']:
                         done = min(done, rec['total'])
                     rec['done'] = done
-                    if speed_text:
-                        rec['rate'] = speed_text
+                    if rate is not None:
+                        rec.update(rate=rate, rate_time=now)
 
             def update(self, n=1):
                 if n:
@@ -497,16 +505,10 @@ def _h3_download(downloads, missing, cache):
                     self._sync()
 
             def set_postfix_str(self, s='', refresh=True):
-                text = str(s).strip()
-                if text:
-                    self._rate = text
-                    self._sync()
+                pass
 
             def set_transfer_postfix_str(self, s='', refresh=True):
-                text = str(s).strip()
-                if text:
-                    self._rate = text
-                    self._sync()
+                pass
 
             def set_description(self, *args, **kwargs):
                 pass
@@ -519,6 +521,7 @@ def _h3_download(downloads, missing, cache):
                 self._transfer_n = 0
                 self._sample_t = time.monotonic()
                 self._sample_n = 0
+                self.format_dict['rate'] = None
                 if total is not None:
                     self.total = int(total)
                 self._sync(force=True)
@@ -539,91 +542,45 @@ def _h3_download(downloads, missing, cache):
                 self.close()
         return _SilentBar
 
-    def render(state='amber', update=True, detail=''):
+    def render(state='amber', update=True):
         now = time.monotonic()
         with lock:
-            snapshot = {k: dict(v) for k, v in rows.items()}
+            snapshot = {target: dict(info) for target, info in rows.items()}
         done_count = sum(info['status'] in complete for info in snapshot.values())
-        total_bytes = sum(max(info['total'], info['done'], 1) for info in snapshot.values())
-        done_bytes = sum(
-            max(info['total'], info['done'], 1) if info['status'] in complete
-            else min(info['done'], max(info['total'], info['done'], 1))
-            for info in snapshot.values()
-        )
-        overall_pct = 100 * done_bytes / total_bytes if total_bytes else (100 * done_count / len(rows))
-
-        cards = []
-        for _, _, target, estimate in downloads:
-            info = snapshot[target]
-            status = info['status']
-            timing = info['timing']
-            item_total = info['total'] or int(estimate * 2**30)
-            if status in complete:
-                pct = 100.0
-                bar_color = '#12A594'
-                status_color = '#12A594'
-                size_text = _h3_fmt_bytes(item_total) if item_total else f'{estimate:.2f} GiB'
-                meta = f'{size_text} · {status}'
-                if timing is not None:
-                    meta += f' · {timing:.1f}s'
-            elif status == '失败':
-                pct = (100.0 * info['done'] / item_total) if item_total else 0.0
-                bar_color = '#E5484D'
-                status_color = '#E5484D'
-                meta = f'失败 · {timing:.1f}s' if timing is not None else '失败'
-            elif status.startswith(active_states):
-                pct = min(99.5, 100.0 * info['done'] / item_total) if item_total else 0.0
-                bar_color = '#F5A623'
-                status_color = '#F5A623'
-                if item_total:
-                    meta = f'{_h3_fmt_bytes(info["done"])} / {_h3_fmt_bytes(item_total)}'
-                else:
-                    meta = status
-                if '重试' in status:
-                    meta = f'{status} · {meta}' if item_total else status
-                if info['rate']:
-                    meta += f' · {info["rate"]}'
-                elif timing is not None:
-                    meta += f' · {now - timing:.1f}s'
-            else:
-                pct = 0.0
-                bar_color = '#2E333D'
-                status_color = '#98A1B3'
-                size_text = _h3_fmt_bytes(item_total) if item_total else f'{estimate:.2f} GiB'
-                meta = f'{size_text} · 等待'
-
-            cards.append(
-                f'<div style="padding:9px 11px;background:#20232A;border:1px solid #2E333D;'
-                f'border-radius:6px;min-width:0;display:flex;flex-direction:column;gap:6px">'
-                f'<div title="{_h3_escape(target.name)}" style="font-size:12.5px;font-weight:600;'
-                f'color:#F2F4F8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
-                f'{_h3_escape(target.name)}</div>'
-                f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;'
-                f'font-size:11.5px;color:{status_color}">'
-                f'<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{_h3_escape(meta)}</span>'
-                f'<span style="flex-shrink:0;font-weight:600">{pct:.0f}%</span></div>'
-                f'<div style="height:5px;background:#2E333D;border-radius:3px;overflow:hidden">'
-                f'<div style="width:{pct:.1f}%;height:100%;background:{bar_color}"></div>'
-                f'</div></div>'
-            )
-
-        grid_html = ('<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px">'
-                     + ''.join(cards) + '</div>')
-        title = {'amber': '片场下载监视器', 'ready': '模型就绪', 'red': '模型下载失败'}[state]
-        summary = f'已完成 {done_count} / {len(rows)} · {_h3_fmt_bytes(done_bytes)} / {_h3_fmt_bytes(total_bytes)} · 已用 {now - started:.1f} 秒'
-        if detail:
-            summary += f' · {detail}'
+        total_bytes = sum(max(info['total'], info['done']) for info in snapshot.values())
+        done_bytes = sum(info['done'] for info in snapshot.values())
+        overall_pct = 100 * done_bytes / total_bytes if total_bytes else (100 if state == 'ready' else 0)
+        active = [(target, info) for target, info in snapshot.items()
+                  if info['status'].startswith(active_states)]
+        summary = (f'已完成 {done_count} / {len(rows)} · '
+                   f'{_h3_fmt_bytes(done_bytes)} / {_h3_fmt_bytes(total_bytes)}')
+        if state == 'amber':
+            title = '下载模型'
+            rate = sum(info['rate'] for _, info in active if now - info['rate_time'] <= 2)
+            summary += f' · {_h3_fmt_bytes(rate)}/s'
+            names = '、'.join(_h3_escape(target.name) for target, _ in active)
+            body = f'正在处理：{names}' if active else ''
+        elif state == 'red':
+            title = '模型下载失败'
+            body = '<ul>' + ''.join(f'<li>{_h3_escape(error)}</li>' for error in errors) + '</ul>'
+            body += '重跑本格可补下失败文件。'
+        else:
+            title = '模型就绪'
+            skipped = sum(info['status'] == '已存在' for info in snapshot.values())
+            body = f'全部模型已就绪，已跳过 {skipped} 个已有文件。'
+            if not (Path('/content/ComfyUI') / 'main.py').is_file():
+                body += ' 尚未检测到 ComfyUI，请先运行 ① 安装环境，已下载的模型会保留。'
+        summary += f' · 已用 {now - started:.1f} 秒'
         if widget is not None:
-            widget.value = _h3_monitor_card(title, grid_html, state, detail=summary, progress=overall_pct)
+            widget.value = _h3_monitor_card(title, body, state, detail=summary, progress=overall_pct)
             if not update:
                 _h3_display(widget)
         else:
-            _h3_render(title, grid_html, state, detail=summary, progress=overall_pct,
+            _h3_render(title, body, state, detail=summary, progress=overall_pct,
                        display_id=display_id, update=update)
 
     def acquire(item):
         repo, name, target, _ = item
-        target.parent.mkdir(parents=True, exist_ok=True)
         cached = cache / target.name if cache is not None else None
         backfill = target not in missing_targets
         using_cache = cached is not None and cached.is_file()
@@ -633,21 +590,26 @@ def _h3_download(downloads, missing, cache):
             stage, result = '从 Drive 复制', 'Drive 缓存'
         else:
             stage, result = '从 HF 下载', '已下载'
-        start = time.monotonic()
+        sample_t, sample_n = time.monotonic(), 0
         with lock:
-            rows[target].update(status=stage, timing=start, done=0, rate='', bars={})
+            rows[target].update(status=stage, done=0, rate=0, bars={})
 
         def on_copy(copied, total):
-            elapsed = max(time.monotonic() - start, 0.05)
+            nonlocal sample_t, sample_n
+            now = time.monotonic()
+            elapsed = now - sample_t
             with lock:
                 rec = rows[target]
                 rec['done'] = copied
                 if total:
                     rec['total'] = total
                     rec['exact_total'] = True
-                rec['rate'] = f'{_h3_fmt_bytes(copied / elapsed)}/s'
+                if elapsed >= 0.15:
+                    rec.update(rate=(copied - sample_n) / elapsed, rate_time=now)
+                    sample_t, sample_n = now, copied
 
         try:
+            target.parent.mkdir(parents=True, exist_ok=True)
             if backfill:
                 _h3_copy(target, cached, on_progress=on_copy)
             elif using_cache:
@@ -656,68 +618,66 @@ def _h3_download(downloads, missing, cache):
                 kwargs = {'repo_id': repo, 'filename': name, 'local_dir': '/content/hf'}
                 if supports_tqdm:
                     kwargs['tqdm_class'] = make_bar_class(target)
-                last_exc = None
                 for attempt in range(1, 4):
                     if attempt > 1:
                         with lock:
-                            rows[target].update(status=f'{stage}（重试 {attempt - 1}/2）', done=0, rate='', bars={})
+                            rows[target].update(status=f'{stage}（重试 {attempt - 1}/2）', done=0, rate=0, bars={})
                         time.sleep(2 * attempt)
                     try:
-                        with warnings.catch_warnings():
-                            warnings.filterwarnings('ignore', message='.*unauthenticated requests.*')
-                            got = Path(hf_hub_download(**kwargs))
-                        last_exc = None
+                        got = Path(hf_hub_download(**kwargs))
                         break
                     except Exception as exc:
-                        last_exc = exc
                         status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
                         if status_code in (401, 403, 404) or attempt == 3:
                             raise
-                if last_exc is not None:
-                    raise last_exc
                 shutil.move(str(got), str(target))
                 if cached is not None and not cached.is_file():
+                    actual = target.stat().st_size
                     with lock:
-                        rows[target].update(status='写回 Drive', done=0, rate='')
-                    _h3_copy(target, cached, on_progress=on_copy)
+                        rows[target].update(status='写回 Drive', done=actual, total=actual, rate=0)
+                    _h3_copy(target, cached)
+            actual = target.stat().st_size
         except Exception as exc:
             with lock:
-                rows[target].update(status='失败', timing=time.monotonic() - start)
+                rows[target]['status'] = '失败'
             raise RuntimeError(f'{target.name} 下载失败：{exc}') from exc
-        actual = target.stat().st_size if target.is_file() else rows[target]['total']
         with lock:
-            rows[target].update(status=result, timing=time.monotonic() - start, done=actual, total=actual, rate='')
+            rows[target].update(status=result, done=actual, total=actual, rate=0)
 
-    render(update=False)
     errors = []
+    render(update=False)
+    hf_logger.addFilter(unauth_filter)
+    http_logger.addFilter(unauth_filter)
     try:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            pending = {pool.submit(acquire, item) for item in [*missing, *backfills]}
-            while pending:
-                finished, pending = wait(pending, timeout=0.35, return_when='FIRST_COMPLETED')
-                for future in finished:
-                    try:
-                        future.result()
-                    except Exception as exc:
-                        errors.append(exc)
-                render()
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', message='.*unauthenticated requests.*')
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                pending = {pool.submit(acquire, item) for item in [*missing, *backfills]}
+                while pending:
+                    finished, pending = wait(pending, timeout=0.35, return_when='FIRST_COMPLETED')
+                    for future in finished:
+                        try:
+                            future.result()
+                        except Exception as exc:
+                            errors.append(exc)
+                    render()
         if errors:
-            summary_err = '；'.join(str(err) for err in errors)
-            render('red', detail=_h3_escape(f'{summary_err}（直接重跑本格可补下失败文件）'))
-            raise RuntimeError(summary_err)
+            render('red')
+            raise RuntimeError('；'.join(str(err) for err in errors))
     finally:
         hf_logger.removeFilter(unauth_filter)
         http_logger.removeFilter(unauth_filter)
-        shutil.rmtree('/content/hf', ignore_errors=True)
-    note = ''
-    if not (Path('/content/ComfyUI') / 'main.py').is_file():
-        note = '提示：尚未检测到 ComfyUI，请先补跑 ① 安装环境（不会删除已下载模型），再启动服务。'
-    render('ready', detail=note)
+        if missing:
+            shutil.rmtree('/content/hf', ignore_errors=True)
+    render('ready')
 '''
 
 DOWNLOAD_FORM = r'''#@markdown ### 主模型
 ''' + MODEL_FORM + r'''
 #@markdown ### 存储
+'''
+
+DOWNLOAD_STORAGE = r'''
 #@markdown 启用 Drive 缓存后优先复制已有文件，并将新下载写回「我的云端硬盘/H3_models」。
 USE_DRIVE_CACHE = False  #@param {type:"boolean"}
 #@markdown 勾选后删除 `diffusion_models` 目录里的其他 `.safetensors` 主模型。
@@ -786,20 +746,7 @@ if wf_path.is_file() and 'SELECTED_UNET' in globals():
 '''
 
 
-def download_cell(kind: str) -> str:
-    number = '②' if kind == 'toybox' else '④'
-    result = f'#@title {number} 下载模型\n' + DOWNLOAD_FORM
-    if kind == 'toybox':
-        result += r'''
-#@markdown ### Toybox 可选模型
-#@markdown 9B 本地改写约 7 GiB，P-H3 生图约 10 GiB。
-INCLUDE_REWRITER = True  #@param {type:"boolean"}
-INSTALL_IMAGE = True  #@param {type:"boolean"}
-'''
-    result += FALLBACK_UI + DOWNLOAD_HELPERS + BASE_ASSETS
-    if kind == 'toybox':
-        result += TOY_EXTRA
-    result += r'''
+DOWNLOAD_MODELS = r'''
 missing = _h3_disk_check(assets, selected, CLEAN_OTHER_MODELS)
 cache = None
 if USE_DRIVE_CACHE:
@@ -810,6 +757,11 @@ if USE_DRIVE_CACHE:
 _h3_download(assets, missing, cache)
 SELECTED_UNET, SELECTED_STEPS = selected.name, DEFAULT_STEPS
 '''
+
+
+def download_cell(kind: str) -> str:
+    result = ('#@title ④ 下载模型\n' + DOWNLOAD_FORM + DOWNLOAD_STORAGE
+              + FALLBACK_UI + DOWNLOAD_HELPERS + BASE_ASSETS + DOWNLOAD_MODELS)
     if kind == 'digital':
         result += WORKFLOW_SYNC
     return result
@@ -875,8 +827,8 @@ output.serve_kernel_port_as_window(8188, anchor_text='打开 ComfyUI')
     return result
 
 
-def cloudflare(port: int, endpoint: str, name: str, step: str) -> str:
-    return ('#@title ③-b Cloudflare 备用隧道\n' + FALLBACK_UI + FALLBACK_SERVICE
+def cloudflare(port: int, endpoint: str, name: str, step: str, label: str = '③-b') -> str:
+    return (f'#@title {label} Cloudflare 备用隧道\n' + FALLBACK_UI + FALLBACK_SERVICE
             + f'PORT, HEALTH_PATH, SERVICE_NAME, START_STEP = {port}, {endpoint!r}, {name!r}, {step!r}\n'
             + r'''
 import re
@@ -1179,13 +1131,7 @@ for name, _, _, _, log in services:
 
 def toy_launch() -> str:
     presets = {Path(model['file']).name: model['accelerated'] for model in MODEL_PRESETS.values()}
-    return (r'''#@title ③ 启动 ComfyUI 与 H3 Toybox
-#@markdown 素材库、作品与生成记录默认保存在「我的云端硬盘/H3Toybox」。
-SAVE_TO_DRIVE = True  #@param {type:"boolean"}
-#@markdown 勾选后密钥随数据目录保存（默认开启）。
-SAVE_API_KEYS = True  #@param {type:"boolean"}
-''' + FALLBACK_UI + FALLBACK_SERVICE
-            + f'PH3_FILES = {tuple(name for name, _ in PH3_ASSETS)!r}\nREWRITER_FILE = {REWRITER!r}\n'
+    return (f'\nPH3_FILES = {tuple(name for name, _ in PH3_ASSETS)!r}\nREWRITER_FILE = {REWRITER!r}\n'
             + f'ACCELERATED_MODELS = {pformat(presets, sort_dicts=False)}\n'
             + r'''
 import json, os, shutil, sys, tempfile
@@ -1195,9 +1141,9 @@ missing_env = [name for name, path in [('ComfyUI', COMFY / 'main.py'), ('H3 Toyb
                if not path.is_file()]
 if missing_env:
     _h3_render('环境尚未安装',
-               f'未检测到 {"、".join(missing_env)}，请先运行 ① 检查环境与安装依赖（已下载的模型会被保留），再运行 ③。',
+               f'未检测到 {"、".join(missing_env)}，请重跑 ① 一键部署并启动 H3 Toybox。',
                'red')
-    raise RuntimeError(f'缺少 {"、".join(missing_env)}，请先运行 ① 检查环境与安装依赖')
+    raise RuntimeError(f'缺少 {"、".join(missing_env)}，请重跑 ①')
 _h3_stop(globals().get('toybox'))
 _h3_stop(globals().get('server'))
 DATA = Path('/content/h3toybox_data')
@@ -1251,7 +1197,7 @@ installed = {path.name for path in model_dir.glob('*.safetensors') if path.is_fi
 preferred = (globals().get('SELECTED_UNET'), cfg.get('unet'), *ACCELERATED_MODELS, *sorted(installed))
 active = next((name for name in preferred if name in installed), None)
 if active is None:
-    _h3_render('主模型未安装', '请先运行 ② 下载模型。', 'red')
+    _h3_render('主模型未安装', '请重跑 ① 一键部署并启动 H3 Toybox。', 'red')
     raise RuntimeError('未找到扩散模型')
 accelerated = ACCELERATED_MODELS.get(active, any(word in active.lower() for word in ('turbo', 'prism')))
 step_key = 'steps' if accelerated else 'steps_unaccelerated'
@@ -1295,12 +1241,30 @@ output.serve_kernel_port_as_window(8190, anchor_text='打开 H3 Toybox')
 ''')
 
 
+def toy_oneclick() -> str:
+    return (r'''#@title ① 一键部署并启动 H3 Toybox
+#@markdown ### 主模型
+''' + MODEL_FORM + r'''
+#@markdown ### Toybox 可选模型
+#@markdown 9B 本地改写约 7 GiB，P-H3 生图约 10 GiB。
+INCLUDE_REWRITER = True  #@param {type:"boolean"}
+INSTALL_IMAGE = True  #@param {type:"boolean"}
+
+#@markdown ### 存储与密钥
+#@markdown 素材库、作品与生成记录默认保存在「我的云端硬盘/H3Toybox」。
+SAVE_TO_DRIVE = True  #@param {type:"boolean"}
+#@markdown 勾选后密钥随数据目录保存（默认开启）。
+SAVE_API_KEYS = True  #@param {type:"boolean"}
+''' + DOWNLOAD_STORAGE + '\n' + env_cell('toybox')
+            + DOWNLOAD_HELPERS + BASE_ASSETS + TOY_EXTRA + DOWNLOAD_MODELS + toy_launch())
+
+
 def toy_reopen() -> str:
-    return ('#@title ③-a 重新打开 H3 Toybox 窗口（不重启服务）\n'
+    return ('#@title ②-a 重新打开 H3 Toybox 窗口（不重启服务）\n'
             '#@markdown Colab 代理报 404 时点此格重新打开链接，不会中断正在运行的任务。\n'
-            + FALLBACK_UI + FALLBACK_SERVICE + r'''
+            + FALLBACK_UI + 'import urllib.request\n' + ONLINE_HELPER + r'''
 if not _h3_online('http://127.0.0.1:8190/api/config'):
-    _h3_render('H3 Toybox 尚未启动', '端口 8190 不可达，请先运行 ③ 启动服务。', 'red')
+    _h3_render('H3 Toybox 尚未启动', '端口 8190 不可达，请先运行 ① 一键部署并启动 H3 Toybox。', 'red')
     raise RuntimeError('H3 Toybox 端口 8190 不可达')
 _h3_render('服务运行中', _h3_grid([('服务', 'H3 Toybox'), ('本地端口', 8190), ('状态', '未重启，正在运行的任务不受影响')]))
 from google.colab import output
@@ -1327,11 +1291,10 @@ def build_notebooks() -> dict[str, list[dict]]:
         TOKEN_HINT + ' 用 ⑤–⑦ 生成时可以跳过 ③。使用桌面 AI skill 时，执行 ①②③-b④ 并将隧道网址交给 AI。')
     toy_intro = intro('H3 Toybox 影视片场工作台', 'toybox', '''| 步骤 | 操作 |
 |---|---|
-| ① | 检查 L4 GPU 与驱动，并行拉取六个仓库并安装依赖 |
-| ② | 下载选定模型，可选 9B 本地改写与 P-H3 生图 |
-| ③ | 启动后台服务并打开 Toybox，作品默认保存到云端硬盘 |
-| ③-a | Colab 代理报 404 时无损重新打开窗口（不重启服务、不打断任务） |
-| ③-b | Colab 代理无法打开时启用 Cloudflare 备用隧道 |''',
+| ① 一键部署并启动 | 检查环境、下载所选模型并打开 Toybox，作品默认保存到云端硬盘 |
+| ②-a 重新打开窗口 | Colab 代理报 404 时重新打开，无需重启服务 |
+| ②-b Cloudflare 备用隧道 | Colab 代理无法打开时获取备用链接 |
+| 🔍 片场排错诊断 | 查看服务状态、资源余量和日志 |''',
         TOKEN_HINT + ' 网页可使用参考生成、首尾帧、视频延伸和短片 Agent。')
     comfy_tunnel = cloudflare(8188, '/system_stats', 'ComfyUI', '②')
     basic = [basic_intro, code(env_cell('basic')), code(comfy_launch(False)), code(comfy_interface(False)),
@@ -1339,8 +1302,8 @@ def build_notebooks() -> dict[str, list[dict]]:
     digital = [digital_intro, code(env_cell('digital')), code(comfy_launch(True)), code(comfy_interface(True)),
                code(comfy_tunnel), code(download_cell('digital')), code(DIGITAL_UPLOAD), code(DIGITAL_PROMPT),
                code(DIGITAL_GENERATE), code(diagnostic_cell(False))]
-    toy = [toy_intro, code(env_cell('toybox')), code(download_cell('toybox')), code(toy_launch()),
-           code(toy_reopen()), code(cloudflare(8190, '/api/config', 'H3 Toybox', '③')), code(diagnostic_cell(True))]
+    toy = [toy_intro, code(toy_oneclick()), code(toy_reopen()),
+           code(cloudflare(8190, '/api/config', 'H3 Toybox', '①', label='②-b')), code(diagnostic_cell(True))]
     return {'H3_Basic_ComfyUI.ipynb': basic, 'H3_Digital_Human.ipynb': digital, 'H3_Toybox.ipynb': toy}
 
 

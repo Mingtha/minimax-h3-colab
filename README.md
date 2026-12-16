@@ -96,13 +96,13 @@
 
 ## H3 Toybox：网页前端版
 
-`H3_Toybox.ipynb` 跑 ①②③ 三个单元格就好：ComfyUI 只在后台运行，用 Colab 内置代理直接开 H3 Toybox 网页（程序在 `toybox/`，说明在 [`toybox/README.md`](toybox/README.md)）。
+`H3_Toybox.ipynb` 运行 **① 一键部署并启动**即可打开 H3 Toybox 网页（说明见 [`toybox/README.md`](toybox/README.md)）。代理报 404 时用 **②-a** 重新打开窗口，需要备用链接时用 **②-b**。
 
-- ① 并行拉取六个仓库。② 与其他笔记本共用并发下载、Drive 缓存、磁盘核算和旧主模型清理。
-- 在 ② 选择扩散模型。除扩散模型、文本编码器和两个 VAE 外，还会下载 LoRA、语义桥、潜空间放大器与 9B 提示词改写模型，来源见 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。取消勾选 `INCLUDE_REWRITER` 可省 7 GB。
+- ① 并行拉取六个仓库，并与其他笔记本共用并发下载、Drive 缓存、磁盘核算和旧主模型清理。
+- 在 ① 选择扩散模型。除扩散模型、文本编码器和两个 VAE 外，还会下载 LoRA、语义桥、潜空间放大器与 9B 提示词改写模型，来源见 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。取消勾选 `INCLUDE_REWRITER` 可省 7 GB。
 - 节点组：T8 audio（语义桥）、SelfLift（两段采样）、H3 Motion Context（延伸视频）。
-- 官方提示词指南不随本 repo 散布，② 会从 MiniMax 官方 repo 下载到 `toybox/guides/`。
-- ③ 根据启动时的主模型自动匹配视频步数：TurboFusion 与 PRISM 为快速 8 步、标准 12 步，Sulphur-3 官方 W4A8 与 Raw INT8 为快速 20 步、标准 24 步。
+- 官方提示词指南不随本 repo 散布，① 会从 MiniMax 官方 repo 下载到 `toybox/guides/`。
+- ① 根据启动时的主模型自动匹配视频步数：TurboFusion 与 PRISM 为快速 8 步、标准 12 步，Sulphur-3 官方 W4A8 与 Raw INT8 为快速 20 步、标准 24 步。
 - Toybox 网页已内置 HTTP Range 分段流式播放（拖动进度条流畅）、排队/运行中任务真取消、顶栏主模型显示、成品一键下载、`Ctrl+Enter` 提交与窄屏响应式布局。
 - 本地版在 Windows 用 ComfyUI 内嵌 Python 直接跑 `toybox/server.py`；`config.json` 指定 ComfyUI 网址与 input 文件夹。
 

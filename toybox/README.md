@@ -69,7 +69,7 @@ SelfLift 默认将步数平分给低分辨率与高分辨率采样，并按当�
 API 密钥另外存在 `H3TOYBOX_SECRETS`（默认 `DATA/secrets.json`），不写进 `config.json`。
 启动时 `restore_inputs()` 会把素材库里、但 ComfyUI input 文件夹缺的文件补回去（新的运行时 input 是空的）。
 
-Colab ③ 默认开启 `SAVE_TO_DRIVE`，将数据目录设为「我的云端硬盘/H3Toybox」。ComfyUI 直接写到数据目录下的 `output/`，视频工作流保存到其中的 `H3Toybox/`。`SAVE_API_KEYS` 默认开启，密钥随数据目录保存在 `secrets.json`（取消勾选则仅存放在运行时暂存空间）。
+Colab ① 默认开启 `SAVE_TO_DRIVE`，将数据目录设为「我的云端硬盘/H3Toybox」。ComfyUI 直接写到数据目录下的 `output/`，视频工作流保存到其中的 `H3Toybox/`。`SAVE_API_KEYS` 默认开启，密钥随数据目录保存在 `secrets.json`（取消勾选则仅存放在运行时暂存空间）。
 
 ## 已知
 
@@ -77,10 +77,10 @@ Colab ③ 默认开启 `SAVE_TO_DRIVE`，将数据目录设为「我的云端硬
 
 ## Colab
 
-在 `H3_Toybox.ipynb` 按顺序执行 ①②③。
+在 `H3_Toybox.ipynb` 运行 **① 一键部署并启动**。代理报 404 时运行 **②-a** 重新打开窗口，需要备用链接时运行 **②-b**。
 
-- **① 安装**并行拉取六个仓库，优先用 `uv` 合并安装依赖。
-- **② 下载**从 Hugging Face 同时下载最多三个文件，使用 `hf_xet` 加速。启用 `USE_DRIVE_CACHE` 后优先读取 Drive。下载前核算缺失文件与 6 GiB 余量，勾选 `CLEAN_OTHER_MODELS` 可先清理其他主模型。9B 改写和 P-H3 生图可分别选择是否下载。
-- **③ 启动**通过 Colab 代理打开 Toybox，应用本次选择的主模型和默认步数。L4 运行时向服务传入 `H3TOYBOX_GPU_PROFILE=l4`，9B 模型改写后会卸载以节省内存。
+- **安装**并行拉取六个仓库，优先用 `uv` 合并安装依赖。
+- **下载**从 Hugging Face 同时下载最多三个文件，使用 `hf_xet` 加速。启用 `USE_DRIVE_CACHE` 后优先读取 Drive。下载前核算缺失文件与 6 GiB 余量，勾选 `CLEAN_OTHER_MODELS` 可先清理其他主模型。9B 改写和 P-H3 生图可分别选择是否下载。
+- **启动**通过 Colab 代理打开 Toybox，应用本次选择的主模型和默认步数。L4 运行时向服务传入 `H3TOYBOX_GPU_PROFILE=l4`，9B 模型改写后会卸载以节省内存。
 
 短片 Agent 的「停止」会结束后续分段生成；单个视频/图片任务支持在结果卡片点击「⏹ 停止」取消排队或中断生成，视频播放支持 HTTP Range 分段流式传输与一键下载。
