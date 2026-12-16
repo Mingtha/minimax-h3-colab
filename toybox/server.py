@@ -207,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(agent.agent_delete(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/cancel":
                 return self.send_json(jobs.cancel_job(cfg, self.body_json()["id"]))
+            if url.path == "/api/jobs/retry":
+                return self.send_json(jobs.retry_job(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/delete":
                 return self.send_json(jobs.delete_job(cfg, self.body_json()["id"]))
             if url.path == "/api/config":

@@ -122,6 +122,7 @@ function renderJobs() {
       <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
       ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
       <div class="jactions">
+        ${["error", "cancelled"].includes(j.status) ? `<button class="pill small yellow" data-act="retry" title="按原参数重新提交并移除这条记录">↻ 重试</button>` : ""}
         <button class="pill small" data-act="reuse">加载设置</button>
         <button class="pill small" data-act="copy">复制提示词</button>
         ${jobDownload(j)}
@@ -247,6 +248,16 @@ export function bindJobs() {
         toast("已加入素材库，可以拿来延伸或当参考 🧵");
       }
       if (act === "tovideo") await imageToVideo(job);
+      if (act === "retry") {
+        e.target.disabled = true;
+        try {
+          const retried = await api("api/jobs/retry", { id: job.id });
+          toast(retried.status === "rewriting" ? "已重新提交，后台改写提示词中 ✨" : "已重新加入队列 ↻");
+          await loadJobs();
+        } finally {
+          e.target.disabled = false;
+        }
+      }
       if (act === "cancel") {
         e.target.disabled = true;
         try {

@@ -28,6 +28,7 @@ REFRESH_LOCK = threading.Lock()
 JOBS_CHANGED = threading.Event()
 REWRITE_QUEUE = queue.Queue()
 REWRITE_CANCEL = set()
+RETRYING_IDS = set()
 REWRITE_DISPATCHER_LOCK = threading.Lock()
 _REWRITE_DISPATCHER = None
 
@@ -392,6 +393,52 @@ def cancel_job(cfg, job_id):
         clean_extend_tail(cfg, job)
         JOBS_CHANGED.set()
         return job
+
+
+def retry_job(cfg, job_id):
+    with JOBS_LOCK:
+        if job_id in RETRYING_IDS:
+            raise ValueError("该任务正在重试中，请稍候")
+        job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == job_id), None)
+        if job is None:
+            raise ValueError("找不到要重试的任务")
+        if job.get("status") not in ("error", "cancelled"):
+            raise ValueError("只有失败或已取消的任务才能重试")
+        RETRYING_IDS.add(job_id)
+    try:
+        mode = job.get("mode", "ref")
+        req = {
+            "mode": mode,
+            "prompt": job.get("prompt", ""),
+            "aspect": job.get("aspect", "auto"),
+            "tray": job.get("tray") or [],
+            "seed": job.get("seed"),
+        }
+        final_prompt = (job.get("final_prompt") or "").strip()
+        if final_prompt:
+            req["final_prompt"] = job["final_prompt"]
+        elif str(job.get("id", "")).startswith("rw_"):
+            req["rewrite"] = True
+
+        if mode == "image":
+            req["image_size"] = job.get("image_size", "1.3K")
+            new_job = generate_image(cfg, req)
+        else:
+            req.update({
+                "resolution": job.get("resolution", "720P"),
+                "seconds": job.get("seconds", 5),
+                "intensity": job.get("intensity", "off"),
+                "skill": job.get("skill") or "",
+                "first_id": job.get("first_id"),
+                "last_id": job.get("last_id"),
+                "fast": bool(job.get("fast", True)),
+            })
+            new_job = generate(cfg, req)
+        delete_job(cfg, job_id)
+        return new_job
+    finally:
+        with JOBS_LOCK:
+            RETRYING_IDS.discard(job_id)
 
 
 def refresh_jobs(cfg):
