@@ -6,8 +6,9 @@ import { renderLibrary } from "./library.js";
 
 import { checkRewriter } from "./settings.js";
 
-const STATUS = { queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败", cancelled: "已取消" };
+const STATUS = { rewriting: "改写中", queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败", cancelled: "已取消" };
 const STAGE = {
+  rewrite_wait: "排队等待提示词改写…", rewrite_comfy_wait: "已排队，等前序任务完成后本地改写…", rewrite: "后台改写提示词中…",
   queued: "排队等 ComfyUI 有空…", prepare: "准备素材、加载模型", draw: "一笔一笔画出来", low: "先画出低分辨率的动作与构图",
   high: "长出高分辨率的细节", decode: "解码画面与声音、存档", join: "把新片段接回原片",
 };
@@ -47,7 +48,7 @@ function jobMedia(j) {
   }
   if (j.status === "cancelled" || j.status === "done") return "";
   const p = j.progress || { stage: "queued", percent: 0 };
-  const color = p.stage === "high" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
+  const color = p.stage === "high" || j.status === "rewriting" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
   return `<div class="stage run"><img src="static/img/mascot.png" alt="">
     <div class="slabel">${STAGE[p.stage] || "生成中"}</div>
     <div class="bar ${color}"><i style="width:${p.percent}%"></i></div>
@@ -56,7 +57,7 @@ function jobMedia(j) {
 
 const pendingDeletes = new Set();
 let pollSequence = 0;
-const activeJob = j => ["queued", "running", "joining"].includes(j.status);
+const activeJob = j => ["rewriting", "queued", "running", "joining"].includes(j.status);
 
 export async function loadJobs() {
   const sequence = ++pollSequence;
@@ -117,7 +118,7 @@ function renderJobs() {
           `<span>${j.seconds}s</span><span>${INTENSITY[j.intensity] || j.intensity}</span>${skill ? `<span>${esc(skill)}</span>` : ""}`}
         ${model ? `<span class="model" title="${esc(j.unet)}">${esc(model)}</span>` : ""}
         ${j.steps ? `<span>${esc(j.steps)} 步</span>` : ""}
-        <span>seed ${j.seed}</span><span>${new Date(j.created * 1000).toLocaleString()}</span></div>
+        ${j.seed != null ? `<span>seed ${j.seed}</span>` : ""}<span>${new Date(j.created * 1000).toLocaleString()}</span></div>
       <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
       ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
       <div class="jactions">
@@ -126,7 +127,7 @@ function renderJobs() {
         ${jobDownload(j)}
         ${j.status === "done" && j.mode === "image" ? `<button class="pill small blue" data-act="tovideo" title="把这张图当首帧，直接生成视频">🎬 变成视频</button>` : ""}
         ${j.status === "done" ? `<button class="pill small mint" data-act="tolib">＋加入素材库</button>` : ""}
-        ${["queued", "running"].includes(j.status) ? `<button class="pill small" data-act="cancel">⏹ 停止</button>` : ""}
+        ${["rewriting", "queued", "running"].includes(j.status) ? `<button class="pill small" data-act="cancel">⏹ 停止</button>` : ""}
         <button class="pill small" data-act="del" title="删除任务并同步删除对应的输出文件">删除</button>
       </div></div></div>`;
     const current = existing.get(j.id);
@@ -177,11 +178,12 @@ function reuseJob(job) {
   syncSegs();
   savePrefs();
   renderTray(); renderSlots(); renderLibrary();
-  $("#rewriteText").value = job.final_prompt;
-  $("#rewriteBox").hidden = false;
-  state.rewriteSig = signature();
+  const finalPrompt = job.final_prompt || "";
+  $("#rewriteText").value = finalPrompt;
+  $("#rewriteBox").hidden = !finalPrompt.trim();
+  state.rewriteSig = finalPrompt.trim() ? signature() : null;
   markStale();
-  toast("已加载这次的设置（含最终提示词）");
+  toast(state.rewriteSig ? "已加载这次的设置（含最终提示词）" : "已加载这次的设置");
 }
 
 // 🖼 → 🎬: the picture becomes the first frame of an I2VA clip. The rewriter sees the picture, so the
@@ -236,7 +238,7 @@ export function bindJobs() {
     const act = e.target.dataset.act;
     try {
       if (act === "reuse") reuseJob(job);
-      if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt); toast("已复制"); }
+      if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt || job.prompt); toast("已复制"); }
       if (act === "tolib") {
         toast("加入素材库中…");
         const item = await api("api/library/from_job", { id: job.id, folder: state.folder });

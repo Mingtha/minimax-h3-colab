@@ -74,16 +74,55 @@ def history_entry(cfg, prompt_id):
     return comfy(cfg, f"/history/{prompt_id}").get(prompt_id)
 
 
-def wait_prompt(cfg, prompt_id, timeout=1800):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        entry = history_entry(cfg, prompt_id)
-        if entry:
-            if entry["status"].get("status_str") == "error":
-                raise RuntimeError(execution_error(entry))
-            return entry
-        time.sleep(1.0)
-    raise RuntimeError("等待 ComfyUI 超时")
+def cancel_prompt(cfg, prompt_id):
+    try:
+        q = comfy(cfg, "/queue", timeout=5)
+        if any(item[1] == prompt_id for item in q.get("queue_pending", [])):
+            comfy(cfg, "/queue", {"delete": [prompt_id]}, timeout=5, expect_json=False)
+            # It may have started between reading the queue and deleting the prompt.
+            q = comfy(cfg, "/queue", timeout=5)
+        if any(item[1] == prompt_id for item in q.get("queue_running", [])):
+            comfy(cfg, "/interrupt", {"prompt_id": prompt_id}, timeout=5, expect_json=False)
+    except Exception:
+        pass
+
+
+def wait_prompt(cfg, prompt_id, timeout=1800, cancel_check=None, on_queue_state=None):
+    deadline = time.monotonic() + timeout
+    next_queue_check = 0
+    try:
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise RuntimeError("提示词改写已取消")
+            now = time.monotonic()
+            if on_queue_state is not None and (now >= next_queue_check or now >= deadline):
+                next_queue_check = now + 2
+                try:
+                    q = comfy(cfg, "/queue", timeout=5)
+                except OSError:
+                    q = {}
+                for key, state in (("queue_running", "running"), ("queue_pending", "waiting_comfy")):
+                    if any(item[1] == prompt_id for item in q.get(key, [])):
+                        deadline = time.monotonic() + timeout
+                        on_queue_state(state)
+                        break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("等待 ComfyUI 超时")
+            entry = history_entry(cfg, prompt_id)
+            if entry:
+                status = entry.get("status", {})
+                if status.get("status_str") == "error":
+                    raise RuntimeError(execution_error(entry))
+                if status.get("status_str") == "execution_interrupted" or any(
+                    name == "execution_interrupted" for name, _ in status.get("messages", [])
+                ):
+                    raise RuntimeError("提示词改写已中断")
+                return entry
+            time.sleep(1.0)
+    except Exception:
+        if cancel_check is not None:
+            cancel_prompt(cfg, prompt_id)
+        raise
 
 
 def execution_error(entry):

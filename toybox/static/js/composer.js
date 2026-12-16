@@ -295,18 +295,22 @@ export async function doGenerate(loadJobs) {
   try {
     const body = validate();
     if ($("#useRewrite").checked) {
-      body.final_prompt = state.rewriteSig === signature() && $("#rewriteText").value.trim()
-        ? $("#rewriteText").value : await doRewrite();
+      if (state.rewriteSig === signature() && $("#rewriteText").value.trim()) {
+        body.final_prompt = $("#rewriteText").value;
+      } else {
+        body.rewrite = true;
+      }
     }
     setBusy(true, "送出中…");
     await api("api/generate", body);
-    toast("丢进玩具箱了！🎁");
-    await loadJobs();
+    toast(body.rewrite ? "已丢进队列，后台改写提示词中 ✨" : "丢进玩具箱了！🎁");
   } catch (e) {
     toast(e.message, true);
+    return;
   } finally {
     setBusy(false);
   }
+  await loadJobs().catch(e => toast(e.message, true));
 }
 
 export function bindComposer({ startAgent, loadJobs }) {

@@ -214,7 +214,7 @@ def jpeg_b64(im):
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def rewrite_local(cfg, system, parts, job_id):
+def rewrite_local(cfg, system, parts, job_id, cancel_check=None, on_queue_state=None):
     """ComfyUI TextGenerate with the quantized H3 rewriter: raw Qwen3.5 chat text + vision images."""
     rw = cfg["rewriter"]
     body = "".join(p if kind == "text" else VISION for kind, p in parts)
@@ -246,7 +246,9 @@ def rewrite_local(cfg, system, parts, job_id):
     wf["2"] = {"class_type": "TextGenerate", "inputs": gen}
     wf["3"] = {"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}}
     try:
-        entry = wait_prompt(cfg, queue_prompt(cfg, wf))
+        if cancel_check is not None and cancel_check():
+            raise RuntimeError("提示词改写已取消")
+        entry = wait_prompt(cfg, queue_prompt(cfg, wf), cancel_check=cancel_check, on_queue_state=on_queue_state)
     finally:
         for name in names:
             (inp / name).unlink(missing_ok=True)
@@ -328,7 +330,7 @@ def rewrite_openai(oa, rw, system, parts, max_tokens=None):
     return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
 
 
-def rewrite(cfg, req):
+def rewrite(cfg, req, cancel_check=None, on_queue_state=None):
     tagged, chosen, task, src = collect(cfg, req, req["prompt"])
     duration = float(req["seconds"])
     system, parts = rewrite_message(cfg, tagged, chosen, task, duration, req.get("skill"), src)
@@ -340,7 +342,8 @@ def rewrite(cfg, req):
     elif provider == "openai":
         text = rewrite_openai(rw["openai"], rw, system, parts)
     else:
-        text = rewrite_local(cfg, system, parts, uuid.uuid4().hex[:8])
+        text = rewrite_local(cfg, system, parts, uuid.uuid4().hex[:8],
+                             cancel_check=cancel_check, on_queue_state=on_queue_state)
     text = re.sub(r"^```\w*\n|\n```$", "", text.strip())
     if task != "Ref2VA":
         text = normalize_base(text, task, duration)

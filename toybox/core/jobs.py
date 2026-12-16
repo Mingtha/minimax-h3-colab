@@ -1,15 +1,18 @@
 """Generation submission, refresh and lifecycle management."""
 import logging
+import math
+import queue
 import random
 import threading
 import time
 import uuid
 
 from .comfy import (
-    MONITOR, comfy, comfy_download, execution_error, free_comfy_memory, history_entry, prepare_comfy_mode, queue_prompt,
+    MONITOR, cancel_prompt, comfy, comfy_download, execution_error, free_comfy_memory, history_entry, prepare_comfy_mode,
+    queue_prompt,
 )
 from .media import asset, conform, join_clips
-from .rewriter import raw_prompt
+from .rewriter import raw_prompt, rewrite, rewrite_image_prompt
 from .store import (
     DEFAULT_STATS, JOBS_PATH, LIBRARY, OUTPUTS, STATS_PATH, comfy_input_dir, comfy_output_dir,
     load_config, load_json, safe_local_file, save_json,
@@ -23,6 +26,55 @@ from .workflows import (
 JOBS_LOCK = threading.Lock()
 REFRESH_LOCK = threading.Lock()
 JOBS_CHANGED = threading.Event()
+REWRITE_QUEUE = queue.Queue()
+REWRITE_CANCEL = set()
+REWRITE_DISPATCHER_LOCK = threading.Lock()
+_REWRITE_DISPATCHER = None
+
+
+def _prompt_id(job) -> str:
+    return job.get("prompt_id") or job["id"]
+
+
+def _enqueue_rewrite(kind, job_id, cfg, req):
+    global _REWRITE_DISPATCHER
+    with REWRITE_DISPATCHER_LOCK:
+        if _REWRITE_DISPATCHER is None or not _REWRITE_DISPATCHER.is_alive():
+            _REWRITE_DISPATCHER = threading.Thread(target=_rewrite_dispatcher, daemon=True, name="toybox-rewriter")
+            _REWRITE_DISPATCHER.start()
+        REWRITE_QUEUE.put((kind, job_id, cfg, req))
+
+
+def _rewrite_dispatcher():
+    while True:
+        item = REWRITE_QUEUE.get()
+        try:
+            _rewrite_worker(*item)
+        except Exception:
+            logging.exception("Could not update Toybox rewrite job")
+        finally:
+            REWRITE_QUEUE.task_done()
+
+
+def _insert_job(job, cfg, req):
+    with JOBS_LOCK:
+        jobs = load_json(JOBS_PATH, [])
+        jobs.insert(0, job)
+        save_json(JOBS_PATH, jobs)
+        if job["status"] == "rewriting":
+            _enqueue_rewrite("image" if job["mode"] == "image" else "video", job["id"], cfg, req)
+    JOBS_CHANGED.set()
+    return job
+
+
+def _build_video(cfg, req, job, final_text, chosen, src, tail):
+    size = (job["width"], job["height"])
+    if src:
+        conform(LIBRARY / src["file"], comfy_input_dir(cfg, required=True) / tail, *size, src.get("has_audio"),
+                tail=cfg["extend"]["tail_seconds"])
+    wf, seed = build_generate(cfg, final_text, chosen, job["task"], req, size, {"tail_name": tail} if src else None)
+    return wf, {"seed": seed, "unet": wf[N_UNET]["inputs"]["unet_name"], "steps": wf[N_SCHED]["inputs"]["steps"],
+                "transition_step": wf[N_SAMPLER]["inputs"]["transition_step"]}
 
 
 def generate(cfg, req):
@@ -31,7 +83,6 @@ def generate(cfg, req):
         raise ValueError("未知的模式")
     duration = float(req["seconds"])
     tagged, chosen, task, src = collect(cfg, req, req["prompt"])
-    final_text = req.get("final_prompt") or raw_prompt(tagged, task, duration, chosen, src)
 
     auto_size = None
     if src:
@@ -40,33 +91,29 @@ def generate(cfg, req):
         first = chosen["image"][0]
         auto_size = (first.get("width"), first.get("height")) if first.get("width") else None
     size = dims(req["aspect"], req["resolution"], auto_size)
-
-    job_id = uuid.uuid4().hex[:12]
-    src_job = None
-    if src:
-        tail = f"h3t_tail_{job_id}.mp4"
-        conform(LIBRARY / src["file"], comfy_input_dir(cfg, required=True) / tail, *size, src.get("has_audio"),
-                tail=cfg["extend"]["tail_seconds"])
-        src_job = {"tail_name": tail}
-    wf, seed = build_generate(cfg, final_text, chosen, task, req, size, src_job)
-    prepare_comfy_mode(cfg, "video")
-    prompt_id = queue_prompt(cfg, wf)
-    job = {"id": prompt_id, "created": time.time(), "status": "queued", "mode": mode, "task": task,
-           "prompt": req["prompt"], "final_prompt": final_text, "seed": seed, "aspect": req["aspect"],
+    job = {"mode": mode, "task": task, "prompt": req["prompt"], "aspect": req["aspect"],
            "resolution": req["resolution"], "width": size[0], "height": size[1], "seconds": req["seconds"],
            "intensity": req.get("intensity", "off"), "skill": req.get("skill") or "", "tray": req.get("tray", []),
-           "first_id": req.get("first_id"), "last_id": req.get("last_id"),
-           "fast": bool(req.get("fast", True)), "unet": wf[N_UNET]["inputs"]["unet_name"], "steps": wf[N_SCHED]["inputs"]["steps"],
-           "transition_step": wf[N_SAMPLER]["inputs"]["transition_step"]}
+           "first_id": req.get("first_id"), "last_id": req.get("last_id"), "fast": bool(req.get("fast", True))}
     if src:
-        job["extend"] = {"source_id": src["id"], "source_name": src["name"], "tail": src_job["tail_name"],
-                         "has_audio": src.get("has_audio", False)}
-    with JOBS_LOCK:
-        jobs = load_json(JOBS_PATH, [])
-        jobs.insert(0, job)
-        save_json(JOBS_PATH, jobs)
-    JOBS_CHANGED.set()
-    return job
+        job["extend"] = {"source_id": src["id"], "source_name": src["name"], "has_audio": src.get("has_audio", False)}
+    if req.get("rewrite") and not req.get("final_prompt"):
+        seed = int(req["seed"]) if req.get("seed") not in (None, "") else -1
+        job.update(id="rw_" + uuid.uuid4().hex[:10], status="rewriting", created=time.time(),
+                   rewrite_started=None, final_prompt="", seed=random.randint(0, 2**48) if seed == -1 else seed,
+                   unet=req.get("unet") or cfg.get("unet"))
+        return _insert_job(job, cfg, req)
+
+    final_text = req.get("final_prompt") or raw_prompt(tagged, task, duration, chosen, src)
+    tail = f"h3t_tail_{uuid.uuid4().hex[:12]}.mp4" if src else None
+    wf, details = _build_video(cfg, req, job, final_text, chosen, src, tail)
+    prepare_comfy_mode(cfg, "video")
+    prompt_id = queue_prompt(cfg, wf)
+    queued_at = time.time()
+    job.update(id=prompt_id, created=queued_at, queued_at=queued_at, status="queued", final_prompt=final_text, **details)
+    if src:
+        job["extend"]["tail"] = tail
+    return _insert_job(job, cfg, req)
 
 
 def generate_image(cfg, req):
@@ -74,26 +121,115 @@ def generate_image(cfg, req):
         raise ValueError("请先写一段描述喔")
     if not cfg["image"].get("installed", True):  # Colab: the picture models are an optional download
         raise ValueError("这台还没有安装生图模型：回到 Colab 第 ② 个单元格勾选「INSTALL_IMAGE」再执行一次，然后重新运行 ③")
+    needs_rewrite = req.get("rewrite") and not req.get("final_prompt")
+    if needs_rewrite and cfg["rewriter"].get("provider", "local") not in ("gemini", "openai"):
+        raise ValueError("图片的提示词改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用的改写模型）")
     tagged, refs = image_refs(req, req["prompt"], cfg=cfg)
-    final_text = req.get("final_prompt") or tagged
     w, h = image_dims(req.get("aspect", "auto"), req.get("image_size", "1.3K"), refs)
     seed = req.get("seed")
     seed = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
-    wf = image_graph(cfg, final_text, w, h, refs, seed)
-    prepare_comfy_mode(cfg, "image")
-    prompt_id = queue_prompt(cfg, wf)
-    job = {"id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
-           "task": "Edit" if refs else "T2I", "prompt": req["prompt"], "final_prompt": final_text, "seed": seed,
+    job = {"mode": "image", "task": "Edit" if refs else "T2I", "prompt": req["prompt"], "seed": seed,
            "aspect": req.get("aspect", "auto"), "image_size": req.get("image_size", "1.3K"), "width": w, "height": h,
            "tray": req.get("tray", []), "refs": [r["comfy_name"] for r in refs],
            "engine": cfg["image"].get("engine", "qwen"),
            "steps": 8 if ph3_mode(cfg) else int(cfg["image"]["steps"])}
-    with JOBS_LOCK:
-        jobs = load_json(JOBS_PATH, [])
-        jobs.insert(0, job)
-        save_json(JOBS_PATH, jobs)
-    JOBS_CHANGED.set()
-    return job
+    if needs_rewrite:
+        job.update(id="rw_" + uuid.uuid4().hex[:10], status="rewriting", created=time.time(),
+                   rewrite_started=None, final_prompt="")
+        return _insert_job(job, cfg, req)
+
+    final_text = req.get("final_prompt") or tagged
+    wf = image_graph(cfg, final_text, w, h, refs, seed)
+    prepare_comfy_mode(cfg, "image")
+    prompt_id = queue_prompt(cfg, wf)
+    queued_at = time.time()
+    job.update(id=prompt_id, created=queued_at, queued_at=queued_at, status="queued", final_prompt=final_text)
+    return _insert_job(job, cfg, req)
+
+
+def _rewrite_worker(kind, job_id, cfg, req):
+    def rewrite_target(jobs):
+        if job_id in REWRITE_CANCEL:
+            return None
+        return next((job for job in jobs if job["id"] == job_id and job["status"] == "rewriting"), None)
+
+    def is_cancelled():
+        with JOBS_LOCK:
+            return rewrite_target(load_json(JOBS_PATH, [])) is None
+
+    def update_rewrite_state(state):
+        with JOBS_LOCK:
+            jobs = load_json(JOBS_PATH, [])
+            target = rewrite_target(jobs)
+            if target is not None and target.get("rewrite_state") != state:
+                target["rewrite_state"] = state
+                target["rewrite_started"] = time.time() if state == "running" else None
+                save_json(JOBS_PATH, jobs)
+            return target
+
+    prompt_id = tail = None
+    try:
+        initial_state = "waiting_comfy" if cfg["rewriter"].get("provider", "local") == "local" else "running"
+        job = update_rewrite_state(initial_state)
+        if job is None:
+            return
+
+        if kind == "image":
+            tagged, refs = image_refs(req, req["prompt"], cfg=cfg)
+            final_text = rewrite_image_prompt(cfg, tagged, refs)
+        else:
+            final_text = rewrite(cfg, req, cancel_check=is_cancelled, on_queue_state=update_rewrite_state)["prompt"]
+        if is_cancelled():
+            return
+        if not (final_text or "").strip():
+            raise RuntimeError("改写器返回了空提示词")
+
+        if kind == "image":
+            wf = image_graph(cfg, final_text, job["width"], job["height"], refs, job["seed"])
+            details = {"refs": [r["comfy_name"] for r in refs]}
+        else:
+            _, chosen, _, src = collect(cfg, req, req["prompt"])
+            if src:
+                tail = f"h3t_tail_{job_id}.mp4"
+                job["extend"]["tail"] = tail
+            wf, details = _build_video(cfg, dict(req, seed=job["seed"]), job, final_text, chosen, src, tail)
+            if tail:
+                details["extend"] = job["extend"]
+        prepare_comfy_mode(cfg, kind)
+        if is_cancelled():
+            return
+        prompt_id = queue_prompt(cfg, wf)
+        if is_cancelled():
+            return
+
+        with REFRESH_LOCK, JOBS_LOCK:
+            jobs = load_json(JOBS_PATH, [])
+            target = rewrite_target(jobs)
+            if target is None:
+                return
+            target.update(status="queued", prompt_id=prompt_id, queued_at=time.time(), final_prompt=final_text, **details)
+            target.pop("rewrite_started", None)
+            target.pop("rewrite_state", None)
+            save_json(JOBS_PATH, jobs)
+            prompt_id = tail = None  # The persisted job now owns the ComfyUI prompt and extension tail.
+        JOBS_CHANGED.set()
+    except Exception as e:
+        with JOBS_LOCK:
+            jobs = load_json(JOBS_PATH, [])
+            target = rewrite_target(jobs)
+            if target is not None:
+                target.update(status="error", error=f"提示词改写失败：{e}", finished=time.time())
+                target.pop("rewrite_started", None)
+                target.pop("rewrite_state", None)
+                save_json(JOBS_PATH, jobs)
+                JOBS_CHANGED.set()
+    finally:
+        with JOBS_LOCK:
+            REWRITE_CANCEL.discard(job_id)
+        if prompt_id is not None:
+            cancel_prompt(cfg, prompt_id)
+        if tail is not None:
+            clean_extend_tail(cfg, job)
 
 
 def finish_extend(cfg, job):
@@ -151,7 +287,28 @@ def _job_file_refs(job):
     return refs
 
 
+def _stop_rewrite(job_id, *, delete=False):
+    # A rewrite can be stopped while refresh is waiting on ComfyUI.
+    with JOBS_LOCK:
+        jobs = load_json(JOBS_PATH, [])
+        job = next((j for j in jobs if j["id"] == job_id and j["status"] == "rewriting"), None)
+        if job is None:
+            return None
+        if delete:
+            jobs.remove(job)
+        else:
+            job.update(status="cancelled", finished=time.time())
+            job.pop("rewrite_started", None)
+            job.pop("rewrite_state", None)
+        save_json(JOBS_PATH, jobs)
+        REWRITE_CANCEL.add(job_id)
+    JOBS_CHANGED.set()
+    return job
+
+
 def delete_job(cfg, job_id):
+    if _stop_rewrite(job_id, delete=True) is not None:
+        return {"ok": True, "deleted_files": 0, "failed_files": []}
     with REFRESH_LOCK:
         with JOBS_LOCK:
             jobs = load_json(JOBS_PATH, [])
@@ -164,15 +321,7 @@ def delete_job(cfg, job_id):
             return {"ok": True, "deleted_files": 0, "failed_files": []}
 
         if job.get("status") in ("queued", "running"):
-            try:
-                q = comfy(cfg, "/queue")
-                if any(item[1] == job_id for item in q.get("queue_pending", [])):
-                    comfy(cfg, "/queue", {"delete": [job_id]}, expect_json=False)
-                    q = comfy(cfg, "/queue")
-                if any(item[1] == job_id for item in q.get("queue_running", [])):
-                    comfy(cfg, "/interrupt", {"prompt_id": job_id}, expect_json=False)
-            except Exception:
-                pass
+            cancel_prompt(cfg, _prompt_id(job))
 
         shared = set()
         for other in remaining:
@@ -203,6 +352,9 @@ def delete_job(cfg, job_id):
 
 
 def cancel_job(cfg, job_id):
+    stopped = _stop_rewrite(job_id)
+    if stopped is not None:
+        return stopped
     # Serialize cancellation with refresh so an in-flight history check cannot overwrite it.
     with REFRESH_LOCK:
         with JOBS_LOCK:
@@ -214,16 +366,17 @@ def cancel_job(cfg, job_id):
         if job["status"] not in ("queued", "running"):
             raise ValueError("任务已结束或正在接回原片")
 
+        prompt_id = _prompt_id(job)
         q = comfy(cfg, "/queue")
-        if any(item[1] == job_id for item in q.get("queue_pending", [])):
-            comfy(cfg, "/queue", {"delete": [job_id]}, expect_json=False)
+        if any(item[1] == prompt_id for item in q.get("queue_pending", [])):
+            comfy(cfg, "/queue", {"delete": [prompt_id]}, expect_json=False)
             # The prompt may have started between reading the queue and deleting it.
             q = comfy(cfg, "/queue")
-        if any(item[1] == job_id for item in q.get("queue_running", [])):
-            comfy(cfg, "/interrupt", {"prompt_id": job_id}, expect_json=False)
-        elif any(item[1] == job_id for item in q.get("queue_pending", [])):
+        if any(item[1] == prompt_id for item in q.get("queue_running", [])):
+            comfy(cfg, "/interrupt", {"prompt_id": prompt_id}, expect_json=False)
+        elif any(item[1] == prompt_id for item in q.get("queue_pending", [])):
             raise ValueError("任务仍在排队，请重试停止")
-        entry = history_entry(cfg, job_id)
+        entry = history_entry(cfg, prompt_id)
         if entry and not was_interrupted(entry):
             raise ValueError("任务已结束")
 
@@ -260,8 +413,9 @@ def _refresh_jobs(cfg):
         queued = {item[1] for item in q.get("queue_pending", [])}
         joining = []
         for job in pending:
+            prompt_id = _prompt_id(job)
             try:
-                entry = history_entry(cfg, job["id"])
+                entry = history_entry(cfg, prompt_id)
             except OSError:
                 continue
             if entry and was_interrupted(entry):
@@ -270,7 +424,7 @@ def _refresh_jobs(cfg):
                 clean_extend_tail(cfg, job)
                 continue
             if entry and job.get("mode") == "image":
-                learn_image(MONITOR.snapshot(job["id"]))
+                learn_image(MONITOR.snapshot(prompt_id))
                 if entry["status"].get("status_str") == "error":
                     job.update(status="error", error=execution_error(entry))
                     continue
@@ -280,7 +434,7 @@ def _refresh_jobs(cfg):
                     job.update(status="error", error=miswired)
                 continue
             if entry:
-                st = MONITOR.snapshot(job["id"])
+                st = MONITOR.snapshot(prompt_id)
                 if st:
                     learn(job, st)
                 if entry["status"].get("status_str") == "error":
@@ -292,9 +446,9 @@ def _refresh_jobs(cfg):
                     joining.append(dict(job))
                 else:
                     job["status"] = "done"
-            elif job["id"] in running:
+            elif prompt_id in running:
                 job["status"] = "running"
-            elif entry is None and job["id"] not in queued and time.time() - float(job.get("created", 0)) > 15:
+            elif prompt_id not in queued and time.time() - float(job.get("queued_at") or job.get("created", 0)) > 15:
                 job.update(status="error", error="任务已从 ComfyUI 队列消失（可能因服务重启）", finished=time.time())
                 job.pop("progress", None)
                 clean_extend_tail(cfg, job)
@@ -321,9 +475,21 @@ def get_jobs_snapshot(cfg):
         job.pop("progress", None)
         if job["status"] in ("queued", "running"):
             est = image_estimate if job.get("mode") == "image" else estimate
-            stage, percent, eta = est(job, MONITOR.snapshot(job["id"]), stats)
+            stage, percent, eta = est(job, MONITOR.snapshot(_prompt_id(job)), stats)
             job["progress"] = {"stage": stage, "percent": percent, "eta": round(eta) if eta is not None else None,
                                "live": MONITOR.connected}
+        elif job["status"] == "rewriting":
+            started = job.get("rewrite_started")
+            if job.get("rewrite_state") == "waiting_comfy":
+                stage, percent, eta = "rewrite_comfy_wait", 4, None
+            elif not started:
+                stage, percent, eta = "rewrite_wait", 2, None
+            else:
+                expect = stats.get("rewrite", 25.0)
+                elapsed = max(0, time.time() - started)
+                percent = min(95, max(5, round(100 * (1 - math.exp(-elapsed / max(8.0, expect) * 1.6)))))
+                stage, eta = "rewrite", max(0, round(expect - elapsed))
+            job["progress"] = {"stage": stage, "percent": percent, "eta": eta, "live": True}
         elif job["status"] == "joining":
             job["progress"] = {"stage": "join", "percent": 99, "eta": 5, "live": True}
     return jobs
@@ -357,7 +523,12 @@ def recover_stale_jobs(cfg):
         jobs = load_json(JOBS_PATH, [])
         changed = False
         for job in jobs:
-            if job.get("status") == "joining":
+            if job.get("status") == "rewriting":
+                job.update(status="error", error="服务重启导致提示词改写中断", finished=time.time())
+                job.pop("rewrite_started", None)
+                job.pop("rewrite_state", None)
+                changed = True
+            elif job.get("status") == "joining":
                 job.update(status="error", error="服务重启导致接回原片中断", finished=time.time())
                 job.pop("progress", None)
                 clean_extend_tail(cfg, job)
