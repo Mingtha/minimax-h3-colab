@@ -26,6 +26,9 @@ function cardActions(a) {
 
 // Folders only exist at the top level. Assets without a folder (or whose folder was deleted) live at the top.
 const folderOf = a => (a.folder && state.folders.some(f => f.id === a.folder) ? a.folder : null);
+const selected = new Set();
+let selecting = false;
+let bulkBusy = false;
 
 function renderCrumbs() {
   const cur = state.folders.find(f => f.id === state.folder);
@@ -33,10 +36,36 @@ function renderCrumbs() {
     (cur ? ` › <span class="crumb cur">📁 ${esc(cur.name)}</span>` : "");
 }
 
+function filteredAssets() {
+  const query = $("#libSearch").value.trim().toLowerCase();
+  return state.library.filter(a => (query && !state.folder || folderOf(a) === state.folder) && (state.libKind === "all" || a.kind === state.libKind) &&
+    (!query || a.name.toLowerCase().includes(query)));
+}
+
+function renderBulk(hasItems) {
+  $("#libBulkBar").hidden = !selecting;
+  $("#btnLibSelect").classList.toggle("active", selecting);
+  for (const id of selected) if (!assetById(id)) selected.delete(id);
+  $("#libSelected").textContent = selected.size;
+  $("#libSelectAll").disabled = !hasItems || bulkBusy;
+  $("#libMoveSelected").disabled = $("#libDeleteSelected").disabled = !selected.size || bulkBusy;
+  const folder = $("#bulkFolder");
+  const value = folder.value;
+  const options = `<option value="">全部素材</option>` +
+    state.folders.map(f => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("");
+  if (folder.dataset.options !== options) {
+    folder.innerHTML = options;
+    folder.dataset.options = options;
+    folder.value = state.folders.some(f => f.id === value) ? value : "";
+  }
+}
+
 export function renderLibrary() {
   renderCrumbs();
-  const items = state.library.filter(a => folderOf(a) === state.folder && (state.libKind === "all" || a.kind === state.libKind));
-  const folders = state.folder ? [] : state.folders.map(f => {
+  const items = filteredAssets();
+  renderBulk(items.length > 0);
+  const searching = Boolean($("#libSearch").value.trim());
+  const folders = state.folder || searching ? [] : state.folders.map(f => {
     const inside = state.library.filter(a => folderOf(a) === f.id);
     const thumbs = inside.filter(a => a.thumb).slice(0, 4);
     return `<div class="folder" data-folder="${f.id}" title="点开文件夹；把素材拖到这里就会放进去">
@@ -50,14 +79,15 @@ export function renderLibrary() {
     const inTray = (state.mode === "ref" || PICTURE_TRAY.has(state.mode)) && state.tray.some(t => t.id === a.id);
     const slot = state.mode === "frames" ? (a.id === state.first ? "首帧" : a.id === state.last ? "尾帧" : "") : "";
     const extra = a.kind === "video" ? ` · ${a.duration}s${a.has_audio ? " · 有声" : ""}` : "";
-    return `<div class="card ${inTray || slot ? "in-tray" : ""}" data-id="${a.id}" draggable="true">
+    const checked = selected.has(a.id);
+    return `<div class="card ${inTray || slot ? "in-tray" : ""} ${checked ? "selected" : ""}" data-id="${a.id}" draggable="${!selecting}">
       <span class="kind ${a.kind}">${KIND_LABEL[a.kind]}</span>${slot ? `<span class="badge-on">${slot}</span>` : ""}
-      <div class="thumb" ${thumbStyle(a)}>${a.thumb ? "" : KIND_ICON[a.kind]}</div>
+      <button class="thumb" type="button" data-preview aria-label="${esc((selecting ? "选择 " : "预览 ") + a.name)}" ${selecting ? `aria-pressed="${checked}"` : ""} ${thumbStyle(a)}>${a.thumb ? "" : KIND_ICON[a.kind]}</button>
       <div class="meta" title="${esc(a.name)}">${esc(a.name)}${extra}</div>
       <div class="card-actions">${cardActions(a)}</div></div>`;
   });
   $("#libGrid").innerHTML = folders.concat(cards).join("") ||
-    `<div class="hint">${state.folder ? "文件夹是空的：把素材拖到上面的「🧸 全部素材」以外的文件夹，或在这里直接上传" : "素材库是空的，先上传一些素材吧"}</div>`;
+    `<div class="hint">${searching ? "没有符合搜索的素材" : state.folder ? "文件夹里没有此类素材" : "这里没有此类素材"}</div>`;
 }
 
 async function moveAssets(ids, folder) {
@@ -69,39 +99,58 @@ async function moveAssets(ids, folder) {
 
 async function folderAction(body) {
   state.folders = await api("api/folders", body);
-  if (body.action === "delete") state.library = await api("api/library");
+  if (body.action === "delete") {
+    if (state.folder === body.id) state.folder = null;
+    state.library = await api("api/library");
+  }
   renderLibrary();
 }
 
-async function uploadFiles(files) {
+async function uploadFiles(files, folder) {
   if (!files.length) return;
-  let success = 0, failed = 0;
-  let lastError = "";
-  for (const f of files) {
+  const failures = [];
+  const status = $("#uploadStatus");
+  status.hidden = false;
+  for (const [index, f] of files.entries()) {
     try {
-      toast(`上传中：${f.name}`);
-      const item = await api("api/upload", f, { "X-Filename": encodeURIComponent(f.name), "X-Folder": state.folder || "",
+      status.textContent = `上传中 ${index + 1} / ${files.length}：${f.name}`;
+      const item = await api("api/upload", f, { "X-Filename": encodeURIComponent(f.name), "X-Folder": folder || "",
         "Content-Type": "application/octet-stream" });
       state.library.unshift(item);
-      success += 1;
     } catch (e) {
-      failed += 1;
-      lastError = `${f.name}：${e.message}`;
+      failures.push(`${f.name}：${e.message}`);
     }
   }
+  status.hidden = true;
+  status.textContent = "";
   renderLibrary();
-  if (!success) toast(`上传失败：${failed} 个\n${lastError}`, true);
-  else if (failed) toast(`已上传 ${success} 个，${failed} 个失败`, true);
+  const success = files.length - failures.length;
+  if (failures.length) toast(`已上传 ${success} 个，${failures.length} 个失败\n${failures.join("\n")}`, true);
   else toast(`上传完成：${success} 个 ✨`);
 }
 
+function openPreview(item) {
+  if (!item) return;
+  const media = document.createElement({ image: "img", video: "video", audio: "audio" }[item.kind]);
+  if (item.kind === "image") media.alt = item.name;
+  else media.controls = media.autoplay = true;
+  media.src = `library/${encodeURIComponent(item.file)}`;
+  $("#previewMedia").replaceChildren(media);
+  $("#previewDialog").showModal();
+}
+
 export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray }) {
-  $("#fileInput").addEventListener("change", e => { uploadFiles([...e.target.files]); e.target.value = ""; });
+  let uploads = Promise.resolve();
+  function queueUploads(files) {
+    const folder = state.folder;
+    uploads = uploads.then(() => uploadFiles(files, folder)).catch(err => toast(err.message, true));
+  }
+  $("#fileInput").addEventListener("change", e => { queueUploads([...e.target.files]); e.target.value = ""; });
   const dz = $("#dropZone");
   const isFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
   for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, e => { e.preventDefault(); if (isFiles(e)) dz.classList.add("over"); });
   for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("over"); });
-  document.addEventListener("drop", e => isFiles(e) && e.dataTransfer.files.length && uploadFiles([...e.dataTransfer.files]));
+  document.addEventListener("drop", e => isFiles(e) && e.dataTransfer.files.length && queueUploads([...e.dataTransfer.files]));
 
   // library folders: drag a card onto a folder (or onto 🧸 全部素材 to take it out)
   const lib = $(".library");
@@ -132,6 +181,48 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
     const name = prompt("文件夹名称（例：第三晚短剧、角色定装）", "新文件夹");
     if (name !== null) folderAction({ action: "create", name }).catch(err => toast(err.message, true));
   });
+  $("#libSearch").addEventListener("input", renderLibrary);
+  const toggleSelection = () => {
+    selecting = !selecting;
+    if (!selecting) selected.clear();
+    renderLibrary();
+  };
+  $("#btnLibSelect").addEventListener("click", toggleSelection);
+  $("#libSelectDone").addEventListener("click", toggleSelection);
+  $("#libSelectAll").addEventListener("click", () => {
+    for (const a of filteredAssets()) selected.add(a.id);
+    renderLibrary();
+  });
+  async function applyBulk(action) {
+    if (bulkBusy || !selected.size) return;
+    const ids = [...selected];
+    bulkBusy = true;
+    renderLibrary();
+    try {
+      await action(ids);
+      for (const id of ids) selected.delete(id);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      bulkBusy = false;
+      renderLibrary();
+    }
+  }
+  $("#libMoveSelected").addEventListener("click", () => {
+    const folder = $("#bulkFolder").value || null;
+    applyBulk(ids => moveAssets(ids, folder));
+  });
+  $("#libDeleteSelected").addEventListener("click", () => {
+    if (!confirm(`确定删除选中的 ${selected.size} 项素材？`)) return;
+    applyBulk(async ids => {
+      const result = await api("api/library/delete_many", { ids });
+      for (let i = state.tray.length - 1; i >= 0; i--) {
+        if (ids.includes(state.tray[i].id)) removeFromTray(i);
+      }
+      await loadLibrary({ renderTray, renderSlots });
+      toast(`已删除 ${result.deleted} 项素材`);
+    });
+  });
 
   $("#libTabs").addEventListener("click", e => {
     if (!e.target.dataset.kind) return;
@@ -156,6 +247,17 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
     }
     const act = e.target.dataset.act;
     const id = e.target.closest(".card")?.dataset.id;
+    if (id && selecting && !act) {
+      if (bulkBusy) return;
+      if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+      renderLibrary();
+      return;
+    }
+    if (id && e.target.hasAttribute("data-preview")) {
+      openPreview(assetById(id));
+      return;
+    }
     if (act === "add") addToTray(id);
     if (act === "first" || act === "last") {
       const other = act === "first" ? "last" : "first";
@@ -171,5 +273,17 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
         await loadLibrary({ renderTray, renderSlots });
       } catch (err) { toast(err.message, true); }
     }
+  });
+  const preview = $("#previewDialog");
+  $("[data-close-preview]", preview).addEventListener("click", () => preview.close());
+  preview.addEventListener("click", e => { if (e.target === preview) preview.close(); });
+  preview.addEventListener("close", () => {
+    const media = $("video, audio", preview);
+    if (media) {
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
+    }
+    $("#previewMedia").replaceChildren();
   });
 }

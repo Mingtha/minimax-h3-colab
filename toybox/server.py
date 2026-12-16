@@ -171,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/library/delete":
                 media.delete_asset(cfg, self.body_json()["id"])
                 return self.send_json({"ok": True})
+            if url.path == "/api/library/delete_many":
+                return self.send_json(media.delete_assets(cfg, self.body_json().get("ids", [])))
             if url.path == "/api/library/from_job":
                 b = self.body_json()
                 return self.send_json(media.add_output_to_library(cfg, b["id"], b.get("folder")))
@@ -196,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(agent.agent_start(cfg, self.body_json()))
             if url.path == "/api/agent/revise":
                 return self.send_json(agent.agent_revise(cfg, self.body_json()))
+            if url.path == "/api/agent/edit_segment":
+                return self.send_json(agent.agent_edit_segment(cfg, self.body_json()))
             if url.path == "/api/agent/stop":
                 agent.agent_stop(self.body_json()["id"])
                 return self.send_json({"ok": True})

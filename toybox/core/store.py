@@ -89,7 +89,7 @@ DEFAULT_CONFIG = {
         "gemini_model": "gemini-3.5-flash-lite",
         "gemini_key_file": "",
         "temperature": 0.6,
-        "max_seconds": 60,
+        "max_seconds": 120,
     },
     # 🖼 图片 tab: Qwen-Image 2.1 with ComfyUI's own template wiring (TextEncodeQwenImage21 + KSampler, cfg 1)
     "image": {
@@ -226,11 +226,25 @@ def deep_merge(base, extra):
 API_KEYS = (("rewriter", "gemini"), ("rewriter", "openai"))
 
 
+def _normalize_agent_max(cfg):
+    agent = cfg.get("agent")
+    if not isinstance(agent, dict):
+        agent = cfg["agent"] = copy.deepcopy(DEFAULT_CONFIG["agent"])
+    default = DEFAULT_CONFIG["agent"]["max_seconds"]
+    value = agent.get("max_seconds", default)
+    try:
+        seconds = default if isinstance(value, bool) else int(value)
+    except (TypeError, ValueError, OverflowError):
+        seconds = default
+    agent["max_seconds"] = max(30, min(180, seconds))
+
+
 def load_config():
     with _CONFIG_LOCK:
         saved = load_json(CONFIG_PATH, {})
         saved.pop("guide_path", None)  # H3 Studio's single-guide key
         cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
+        _normalize_agent_max(cfg)
         if cfg.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
             cfg["sparse_attention"] = "fast"
         secrets = load_json(SECRETS_PATH, {})
@@ -268,6 +282,7 @@ def save_config(new):
             if key:
                 secrets[b] = key
         stored = deep_merge(load_json(CONFIG_PATH, {}), new)
+        _normalize_agent_max(stored)
         if stored.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
             stored["sparse_attention"] = "fast"
         for a, b in API_KEYS:  # keys written by older versions into config.json

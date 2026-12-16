@@ -14,7 +14,7 @@ export const PLACEHOLDER = {
 export const TASK_NAME = { Ref2VA: "参考", T2VA: "纯文字", I2VA: "首帧", FL2VA: "首尾帧", L2VA: "尾帧", T2I: "文生图", Edit: "参考生图" };
 export const REF_HINT = {
   ref: "在素材库按「＋参考」加入，再用 <b>@</b> 标记；视频可以切成「延伸」",
-  image: "最多 9 张参考图，用 <b>@</b> 标记；不标记就照顺序全部使用",
+  image: limit => `最多 ${limit} 张参考图，用 <b>@</b> 标记；不标记就照顺序全部使用`,
   agent: "角色、场景的参考图（照顺序叫 图片1、图片2…），规划模型会决定每一段用哪几张",
 };
 // tray-using modes that only take pictures

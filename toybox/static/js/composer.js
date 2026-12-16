@@ -44,12 +44,20 @@ export function addToTray(id) {
   if (state.tray.some(t => t.id === id)) return;
   const kind = assetById(id).kind;
   if (PICTURE_TRAY.has(state.mode) && kind !== "image") return toast("这里只能用图片当参考", true);
-  const limits = { image: 9, video: 3, audio: 3 };
+  const limits = { image: state.mode === "image" ? imageLimit() : 9, video: 3, audio: 3 };
   if (state.tray.filter(t => assetById(t.id).kind === kind && !t.extend).length >= limits[kind])
     return toast(`${KIND_LABEL[kind]}最多 ${limits[kind]} 个`, true);
   state.tray.push({ id, use_audio: true, extend: false });
   renderTray();
   renderLibrary();
+}
+
+export function imageLimit() {
+  return state.config?.config?.image?.engine === "ph3" ? 8 : 9;
+}
+
+export function updateRefHint() {
+  $("#refHint").innerHTML = state.mode === "image" ? REF_HINT.image(imageLimit()) : REF_HINT[state.mode] || REF_HINT.ref;
 }
 
 // Changing which tray items are numbered (remove / mark as extension) renumbers @mentions
@@ -115,7 +123,7 @@ function setMode(mode) {
   $("#modeTabs").hidden = group !== "video";
   for (const el of $$(".opt[data-only]")) el.hidden = !el.dataset.only.split(" ").includes(group);
   $("#refArea").hidden = !(mode === "ref" || PICTURE_TRAY.has(mode));
-  $("#refHint").innerHTML = REF_HINT[PICTURE_TRAY.has(mode) ? mode : "ref"];
+  updateRefHint();
   $("#rewriteRow").hidden = isAgent;
   $("#agentRow").hidden = !isAgent;
   $("#agentPanel").hidden = !isAgent;
@@ -230,6 +238,8 @@ export function setBusy(busy, label) {
 function validate() {
   const body = requestBody();
   if (!body.prompt.trim()) throw new Error("请先写一段描述喔");
+  if (body.mode === "image" && body.tray.filter(t => assetById(t.id)?.kind === "image" && !t.extend).length > imageLimit())
+    throw new Error(`图片最多 ${imageLimit()} 张，请移除多余的参考图`);
   if (body.mode === "frames" && !body.first_id && !body.last_id) throw new Error("首尾帧模式至少要放一张首帧或尾帧");
   if (body.mode === "ref" || body.mode === "image") {
     const valid = new Set(trayLabels().filter(t => t.label).map(t => t.label));

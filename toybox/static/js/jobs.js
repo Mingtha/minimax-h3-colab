@@ -56,6 +56,7 @@ function jobMedia(j) {
 
 const pendingDeletes = new Set();
 let pollSequence = 0;
+const activeJob = j => ["queued", "running", "joining"].includes(j.status);
 
 export async function loadJobs() {
   const sequence = ++pollSequence;
@@ -84,7 +85,18 @@ export async function loadJobs() {
     const cheer = media.firstElementChild;
     setTimeout(() => cheer.remove(), 4000);
   }
-  schedulePoll(jobs.some(j => ["queued", "running", "joining"].includes(j.status)));
+  schedulePoll(jobs.some(activeJob));
+}
+
+function filterJobs() {
+  const filter = $("#jobFilter").value;
+  const jobs = new Map(state.jobs.map(job => [job.id, job]));
+  for (const card of $("#jobList").children) {
+    const job = jobs.get(card.dataset.id);
+    if (!job) continue;
+    card.hidden = filter === "active" ? !activeJob(job) :
+      filter === "image" ? job.mode !== "image" : filter === "video" && job.mode === "image";
+  }
 }
 
 function renderJobs() {
@@ -139,6 +151,7 @@ function renderJobs() {
     const atPosition = list.children[index];
     if (atPosition !== card) list.insertBefore(card, atPosition || null);
   });
+  filterJobs();
 }
 function schedulePoll(active) {
   clearTimeout(schedulePoll.timer);
@@ -214,6 +227,7 @@ async function deleteJob(job) {
 }
 
 export function bindJobs() {
+  $("#jobFilter").addEventListener("change", filterJobs);
   $("#jobList").addEventListener("click", async e => {
     const card = e.target.closest(".job");
     const job = state.jobs.find(j => j.id === card?.dataset.id);

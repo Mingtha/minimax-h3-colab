@@ -184,19 +184,27 @@ def add_output_to_library(cfg, job_id, folder=None):
 
 
 def delete_asset(cfg, asset_id):
+    delete_assets(cfg, [asset_id])
+
+
+def delete_assets(cfg, asset_ids):
+    if not isinstance(asset_ids, list) or any(not isinstance(aid, str) for aid in asset_ids):
+        raise ValueError("ids 必须是素材 ID 列表")
+    ids = set(asset_ids)
+    if not ids:
+        return {"ok": True, "deleted": 0}
     with LIBRARY_LOCK:
         index = library_index()
-        item = next((i for i in index if i["id"] == asset_id), None)
-        if item is None:
-            return
-        index.remove(item)
-        save_json(LIBRARY / "library.json", index)
-    for name in (item["file"], item.get("thumb")):
-        if name:
-            (LIBRARY / name).unlink(missing_ok=True)
+        deleted = [item for item in index if item.get("id") in ids]
+        if deleted:
+            save_json(LIBRARY / "library.json", [item for item in index if item.get("id") not in ids])
     inp = comfy_input_dir(cfg)
-    if inp is not None:
-        (inp / item["comfy_name"]).unlink(missing_ok=True)
+    for item in deleted:
+        for base, key in ((LIBRARY, "file"), (LIBRARY, "thumb"), (inp, "comfy_name")):
+            path = safe_local_file(base, item.get(key)) if base is not None else None
+            if path is not None and path.is_file():
+                path.unlink(missing_ok=True)
+    return {"ok": True, "deleted": len(deleted)}
 
 
 def folder_action(b):

@@ -38,6 +38,9 @@
       <button data-kind="video">视频</button>
       <button data-kind="audio">音频</button>
     </div>
+    <div class="lib-tools"><input id="libSearch" type="search" placeholder="搜索素材文件名…"><button id="btnLibSelect" class="pill small">批量</button></div>
+    <div id="libBulkBar" class="lib-bulk" hidden><span>已选 <b id="libSelected">0</b></span><button id="libSelectAll" class="pill small">全选当前</button><select id="bulkFolder"></select><button id="libMoveSelected" class="pill small mint">移至文件夹</button><button id="libDeleteSelected" class="pill small">批量删除</button><button id="libSelectDone" class="pill small">完成</button></div>
+    <div id="uploadStatus" class="upload-status" hidden></div>
     <div id="dropZone" class="dropzone">把图片、视频、音频拖进来 🧸</div>
     <div id="libGrid" class="lib-grid"></div>
   </section>
@@ -47,7 +50,7 @@
     <div class="toptabs" id="topTabs">
       <button data-top="image" class="top">🖼 图片</button>
       <button data-top="video" class="top active">🎬 视频</button>
-      <button data-top="agent" class="top" title="参考图＋一句话，自动规划成一支 60 秒内的短片">🤖 短片 Agent</button>
+      <button data-top="agent" class="top" title="参考图＋一句话，自动规划短片">🤖 短片 Agent</button>
     </div>
 
     <div class="modes" id="modeTabs">
@@ -87,7 +90,7 @@
       </div>
       <div class="opt" data-only="agent">
         <label>短片长度 <b id="agentSecondsVal">30</b> 秒</label>
-        <input id="agentSeconds" type="range" min="10" max="60" step="5" value="30">
+        <input id="agentSeconds" type="range" min="10" max="120" step="1" value="30">
       </div>
       <div class="opt" data-only="agent">
         <label>规划模型</label>
@@ -142,7 +145,7 @@
     <details id="rewriteBox" class="rewrite-box" hidden>
       <summary>
         <span>✨ 改写后的提示词 <small id="rewriteMeta"></small></span>
-        <span id="rewriteStale" class="badge warn" hidden>内容改过了，生成时会重新改写</span>
+        <span id="rewriteStale" class="badge warn" hidden>生成时会重新改写</span>
         <span class="open-hint">点开查看・修改</span>
       </summary>
       <textarea id="rewriteText" spellcheck="false"></textarea>
@@ -151,7 +154,7 @@
 
   <!-- 结果 -->
   <section class="panel results">
-    <div class="panel-head"><h2><span class="dot blue"></span>生成结果</h2></div>
+    <div class="panel-head"><h2><span class="dot blue"></span>生成结果</h2><select id="jobFilter" class="pill small"><option value="all">全部</option><option value="video">视频</option><option value="image">图片</option><option value="active">进行中</option></select></div>
     <div id="jobList" class="job-list"></div>
   </section>
 </main>
@@ -166,6 +169,7 @@
         <label>主模型（视频）<select id="cfgUnet"></select></label>
         <label>P-H3 生图底模<select id="cfgPh3Unet"><option value="">跟随视频主模型</option></select></label>
         <label>动态画质（稀疏注意力）<select id="cfgSparse"><option value="fast">仅快速模式启用（推荐，普通模式全注意力更清晰）</option><option value="off">始终关闭（最高画质，速度较慢）</option><option value="on">始终启用（最快速度）</option></select></label>
+        <label>短片最大时长（秒）<input id="cfgAgentMax" type="number" min="30" max="180" step="1"></label>
         <div id="cfgModelSteps" class="hint"></div>
         <button type="button" id="refreshModels" class="pill small">↻ 刷新模型列表</button>
         <div class="hint">自动读取 ComfyUI 已下载的扩散模型（支持 Sulphur-3、PRISM 等）；切换后新任务立即生效。</div>
@@ -225,6 +229,7 @@
     </div>
   </form>
 </dialog>
+<dialog id="previewDialog"><div id="previewMedia"></div><button class="pill" data-close-preview>关闭</button></dialog>
 
 <div id="toast" class="toast" hidden></div>
 <script type="module" src="static/app.js"></script>

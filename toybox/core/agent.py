@@ -101,7 +101,7 @@ def agent_chat(cfg, system, parts):
         key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else cfg["rewriter"]["gemini"].get("api_key", "")
         return rewrite_gemini({"api_key": key, "model": ag.get("gemini_model")}, knobs, system, parts, max_tokens=8192)
     return rewrite_openai({"base_url": ag["base_url"], "api_key": "", "model": ag.get("model")}, knobs, system, parts,
-                          max_tokens=4096)
+                          max_tokens=8192)
 
 
 def parse_contract(text):
@@ -269,6 +269,8 @@ def agent_worker(cfg, run_id, start=0, revise=None):
                 return
             agent_log(run_id, f"规划完成（{meta['seconds']} 秒，{meta['rounds']} 轮）" +
                       (f"；仍有提醒：{'；'.join(meta['errors'])}" if meta["errors"] else ""))
+        elif agent_update(run_id, status="generating") is None:
+            return
         plan = run["plan"]
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
         for k in range(start, len(plan["segments"])):
@@ -378,6 +380,55 @@ def agent_revise(cfg, b):
         run.pop("error", None)
         save_json(AGENT_PATH, runs)
     enqueue_agent_task(cfg, run_id, revise=message)
+    return run
+
+
+def agent_edit_segment(cfg, b):
+    run_id = b.get("id")
+    index = b.get("index")
+    if type(index) is not int:
+        raise ValueError("段落下标无效")
+    try:
+        seconds = float(b.get("seconds"))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("秒数无效") from None
+    action, end_state = b.get("action"), b.get("end_state")
+    if not all(isinstance(text, str) and text.strip() for text in (action, end_state)):
+        raise ValueError("动作和结尾状态不能为空")
+    if "sound" in b and not isinstance(b["sound"], str):
+        raise ValueError("声音必须是文本")
+    if not 4 <= seconds <= 15:
+        raise ValueError("每段秒数要在 4 到 15 秒之间")
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r.get("id") == run_id), None)
+        if run is None:
+            raise ValueError("短片不存在")
+        if run.get("status") in ("queued", "planning", "generating"):
+            raise ValueError("这部短片还在做，等它好了再编辑")
+        plan = run.get("plan") or {}
+        segs = plan.get("segments")
+        if not isinstance(segs, list) or not 0 <= index < len(segs):
+            raise ValueError("段落下标越界")
+        old_segments = run.get("segments") or []
+        if index > 0:
+            if len(old_segments) < index or any(s.get("status") != "done" for s in old_segments[:index]):
+                raise ValueError("前面的段落尚未生成完成，请先从更早的段落开始重拍")
+            if run.get("chain", True) and not old_segments[index - 1].get("asset"):
+                raise ValueError("前一段缺少衔接素材，请先从更早的段落开始重拍")
+        total = round(sum(seconds if i == index else s["seconds"] for i, s in enumerate(segs)))
+        if total > int(cfg["agent"]["max_seconds"]):
+            raise ValueError("修改后的总时长超过短片最大时长")
+        segs[index].update(action=action.strip(), seconds=seconds, end_state=end_state.strip())
+        if "sound" in b:
+            segs[index]["sound"] = b["sound"].strip()
+        run["total"] = total
+        run["segments"] = old_segments[:index] + [{"status": "waiting"} for _ in segs[index:]]
+        run.update(status="queued", final=None)
+        run.pop("error", None)
+        run.setdefault("log", []).append([round(time.time()), f"手动编辑第 {index + 1} 段，从该段起重新生成"])
+        save_json(AGENT_PATH, runs)
+    enqueue_agent_task(cfg, run_id, start=index)
     return run
 
 

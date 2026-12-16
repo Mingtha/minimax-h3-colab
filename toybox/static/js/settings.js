@@ -1,7 +1,10 @@
 import { $, $$, state, api, toast, esc, shortModelName, syncSegs, savePrefs } from "./state.js";
+import { markStale, updateRefHint } from "./composer.js";
 
 export async function loadConfig() {
   state.config = await api("api/config");
+  syncAgentLimit(state.config.config.agent.max_seconds);
+  updateRefHint();
   const model = state.config.config.unet || "";
   $("#activeModel span").textContent = shortModelName(model) || "主模型";
   $("#activeModel").title = model;
@@ -14,6 +17,14 @@ export async function loadConfig() {
   $("#imgSizeSeg").innerHTML = (state.config.image_sizes || []).map(v => `<button data-v="${v}">${v}</button>`).join("");
   syncSegs();
   checkRewriter();
+}
+
+function syncAgentLimit(limit) {
+  const input = $("#agentSeconds");
+  const value = Math.min(+input.value, limit);
+  input.max = limit;
+  input.value = value;
+  $("#agentSecondsVal").textContent = input.value;
 }
 
 // The rewriter is optional (Colab can skip its 7 GB download): without it, the switch turns off.
@@ -124,6 +135,7 @@ function openSettings(provider) {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
+  $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
   $("#cfgMtp").value = rw.mtp;
   $("#cfgMaxLen").value = rw.max_length;
@@ -177,10 +189,12 @@ async function verifyProvider(p) {
 }
 
 async function saveSettings() {
+  const previous = state.config.config.rewriter;
   const c = structuredClone(state.config.config);
   c.unet = $("#cfgUnet").value || c.unet;
   c.image.ph3.unet = $("#cfgPh3Unet").value;
   c.sparse_attention = $("#cfgSparse").value;
+  c.agent.max_seconds = $("#cfgAgentMax").value;
   const provider = $("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {
     provider, model: $("#cfgModel").value, thinking: $("#cfgThinking").checked, mtp: $("#cfgMtp").value,
@@ -194,6 +208,12 @@ async function saveSettings() {
   c.loras = { drama: [], action: [], disabled: [] };
   for (const s of sel) c.loras[s.value].push(s.dataset.lora);
   await api("api/config", c);
+  const next = c.rewriter;
+  if (previous.provider !== next.provider || previous.model !== next.model ||
+      previous.gemini.model !== next.gemini.model || previous.openai.model !== next.openai.model) {
+    state.rewriteSig = null;
+    markStale();
+  }
   $("#settings").close();
   try {
     await loadConfig();
