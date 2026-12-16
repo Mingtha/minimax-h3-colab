@@ -1181,8 +1181,8 @@ def toy_launch() -> str:
     return (r'''#@title ③ 启动 ComfyUI 与 H3 Toybox
 #@markdown 素材库、作品与生成记录默认保存在「我的云端硬盘/H3Toybox」。
 SAVE_TO_DRIVE = True  #@param {type:"boolean"}
-#@markdown 勾选后密钥随数据目录保存。
-SAVE_API_KEYS = False  #@param {type:"boolean"}
+#@markdown 勾选后密钥随数据目录保存（默认开启）。
+SAVE_API_KEYS = True  #@param {type:"boolean"}
 ''' + FALLBACK_UI + FALLBACK_SERVICE
             + f'PH3_FILES = {tuple(name for name, _ in PH3_ASSETS)!r}\nREWRITER_FILE = {REWRITER!r}\n'
             + f'ACCELERATED_MODELS = {pformat(presets, sort_dicts=False)}\n'

@@ -69,7 +69,7 @@ SelfLift 默认将步数平分给低分辨率与高分辨率采样，并按当�
 API 密钥另外存在 `H3TOYBOX_SECRETS`（默认 `DATA/secrets.json`），不写进 `config.json`。
 启动时 `restore_inputs()` 会把素材库里、但 ComfyUI input 文件夹缺的文件补回去（新的运行时 input 是空的）。
 
-Colab ③ 默认开启 `SAVE_TO_DRIVE`，将数据目录设为「我的云端硬盘/H3Toybox」。ComfyUI 直接写到数据目录下的 `output/`，视频工作流保存到其中的 `H3Toybox/`。`SAVE_API_KEYS` 默认关闭，密钥存放在运行时的暂存空间。
+Colab ③ 默认开启 `SAVE_TO_DRIVE`，将数据目录设为「我的云端硬盘/H3Toybox」。ComfyUI 直接写到数据目录下的 `output/`，视频工作流保存到其中的 `H3Toybox/`。`SAVE_API_KEYS` 默认开启，密钥随数据目录保存在 `secrets.json`（取消勾选则仅存放在运行时暂存空间）。
 
 ## 已知
 
