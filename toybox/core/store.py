@@ -1,0 +1,343 @@
+"""Persistent paths, JSON storage and configuration."""
+import copy
+import json
+import os
+import shutil
+import tempfile
+import threading
+import urllib.parse
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "static"
+TEMPLATE_PATH = ROOT / "WF.json"
+# Everything the user makes lives under DATA (Colab points it at Google Drive so a dropped runtime loses nothing).
+DATA = Path(os.environ.get("H3TOYBOX_DATA") or ROOT)
+LIBRARY = DATA / "library"
+OUTPUTS = DATA / "outputs"
+CONFIG_PATH = DATA / "config.json"
+JOBS_PATH = DATA / "jobs.json"
+FOLDERS_PATH = LIBRARY / "folders.json"
+STATS_PATH = DATA / "stats.json"
+# API keys are kept apart from the settings, so settings can sync to Drive while keys stay local.
+SECRETS_PATH = Path(os.environ.get("H3TOYBOX_SECRETS") or DATA / "secrets.json")
+PORT = int(os.environ.get("H3TOYBOX_PORT", 8190))
+FPS = 24
+JOIN_CRF = "14"
+SPARSE_ATTENTION_MODES = ("fast", "on", "off")
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
+
+DEFAULT_CONFIG = {
+    "unet": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
+    "comfy_url": "http://127.0.0.1:8188",
+    "comfy_input_dir": "",
+    "comfy_output_dir": "",
+    "guides": {
+        "ref": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"),
+        "base": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_base_en.md"),
+    },
+    "skills_dir": "",
+    "rewriter": {
+        "model": "minimax_h3_rewriter_ref2va_qwen3.5_9b_w4a8.safetensors",
+        "thinking": False,
+        "mtp": "auto",
+        "max_length": 8192,
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "image_side": 768,
+        "video_frames": 8,
+        # local = the quantized H3 rewriter inside ComfyUI; gemini / openai = remote endpoints
+        "provider": "local",
+        "gemini": {"api_key": "", "model": "gemini-3.8-flash"},
+        "openai": {"base_url": "", "api_key": "", "model": ""},
+    },
+    # 快速模式 (default on): fewer SelfLift steps, half at low resolution and half at high
+    "steps": {"normal": [12, 6], "fast": [8, 4]},
+    "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
+    "sparse_attention": "fast",
+    # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
+    # when motion intensity is on, with strength = template strength * multiplier.
+    "loras": {
+        "drama": ["53", "400", "404"],
+        "action": ["342", "344", "343"],
+        "disabled": [],
+    },
+    "intensity_multipliers": {"low": 0.6, "mid": 1.0, "high": 1.3},
+    # extension (H3 Motion Context): frames of the source tail pinned into the new clip
+    "extend": {
+        "context_length": "22",
+        "audio_context_length": 18,
+        "tail_seconds": 3.0,
+        "hold": "pinned",
+        "geiru_drop": False,
+        "sound_release": 12,
+    },
+    # Colab: unload the 9B rewriter right after it answers, so it never sits in RAM next to the H3 models
+    "free_after_rewrite": False,
+    # 🤖 短片 Agent: the planner that turns refs + one instruction into a segment contract.
+    # openai = any OpenAI-compatible server (the local MoE on llama.cpp by default);
+    # gemini = Google API, key read from key_file at call time (never copied into config or the browser)
+    "agent": {
+        "provider": "openai",
+        "base_url": "http://127.0.0.1:8080/v1",
+        "model": "qwen36-35b-a3b",
+        "gemini_model": "gemini-3.5-flash-lite",
+        "gemini_key_file": "",
+        "temperature": 0.6,
+        "max_seconds": 60,
+    },
+    # 🖼 图片 tab: Qwen-Image 2.1 with ComfyUI's own template wiring (TextEncodeQwenImage21 + KSampler, cfg 1)
+    "image": {
+        # qwen = Qwen-Image 2.1 (desktop); ph3 = P-H3-Image, a LoRA on the H3 model (Colab: +10 GB instead of +20 GB)
+        "engine": "qwen",
+        "ph3": {
+            "unet": "",
+            "lora": "p-h3-image_lora_bf16.safetensors",
+            "clip": "p-h3-image_text_encoder_int8_convrot.safetensors",
+            "vae": "p-h3-image_vae_int8_convrot.safetensors",
+            "sigmas": "1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0",
+            "spec": str(ROOT / "guides" / "p_h3_image_spec.txt"),
+        },
+        "unet": "qwen_image_2.1_int8_convrot.safetensors",
+        "clip": "qwen3vl_8b_int8_convrot.safetensors",
+        "vae": "qwen_image_2.1_vae_bf16.safetensors",
+        "steps": 25,
+        "cfg": 1.0,
+        "spec_t2i": str(ROOT / "guides" / "qwen_image_2.1_t2i_spec.txt"),
+        "spec_edit": str(ROOT / "guides" / "qwen_image_2.1_edit_spec.txt"),
+    },
+}
+
+
+AGENT_PATH = DATA / "agent_runs.json"
+
+
+REF_WORK = 1664 * 928 * 124
+DEFAULT_STATS = (
+    {"pre": 22.0, "low_step": 14.0, "high_step": 32.0, "transition": 4.0, "post": 28.0,
+     "rewrite": 25.0, "runs": 0}
+    if os.environ.get("H3TOYBOX_GPU_PROFILE", "").lower() == "l4"
+    else
+    {"pre": 12.0, "low_step": 3.4, "high_step": 8.9, "transition": 1.6, "post": 16.0,
+     "rewrite": 25.0, "runs": 0}
+)
+
+
+STATS_LOCK = threading.Lock()
+
+
+_JSON_CACHE = {}
+_PATH_KEYS = {}
+_PATH_LOCKS = {}
+_CACHE_LOCK = threading.Lock()
+_CACHE_GENERATION = 0
+_CONFIG_LOCK = threading.RLock()
+_MISSING = object()
+_UNCACHED = object()
+
+
+def _path_key(path):
+    # Reuse the resolved key on warm reads, including when DATA is on Drive.
+    absolute = Path(path).absolute()
+    with _CACHE_LOCK:
+        key = _PATH_KEYS.get(absolute)
+    if key is None:
+        key = absolute.resolve()
+        with _CACHE_LOCK:
+            key = _PATH_KEYS.setdefault(absolute, key)
+    return key
+
+
+def _path_lock(key):
+    with _CACHE_LOCK:
+        return _PATH_LOCKS.setdefault(key, threading.Lock())
+
+
+def load_json(path, default):
+    key = _path_key(path)
+    with _CACHE_LOCK:
+        value = _JSON_CACHE.get(key, _UNCACHED)
+    if value is not _UNCACHED:
+        return copy.deepcopy(default if value is _MISSING else value)
+    with _path_lock(key):
+        with _CACHE_LOCK:
+            value = _JSON_CACHE.get(key, _UNCACHED)
+            generation = _CACHE_GENERATION
+        if value is _UNCACHED:
+            try:
+                value = json.loads(key.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                value = _MISSING
+            with _CACHE_LOCK:
+                if generation == _CACHE_GENERATION:
+                    _JSON_CACHE[key] = value
+    return copy.deepcopy(default if value is _MISSING else value)
+
+
+def save_json(path, data):
+    path = Path(path)
+    key = _path_key(path)
+    with _path_lock(key):
+        snapshot = copy.deepcopy(data)
+        payload = json.dumps(snapshot, ensure_ascii=False, indent=1)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp", mode="w", encoding="utf-8", delete=False,
+            ) as stream:
+                tmp = Path(stream.name)
+                stream.write(payload)
+            os.replace(tmp, path)
+        except BaseException:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+            raise
+        with _CACHE_LOCK:
+            _JSON_CACHE[key] = snapshot
+
+
+def invalidate_cache(path=None):
+    """Discard cached JSON so the next read observes external changes."""
+    global _CACHE_GENERATION
+    if path is None:
+        with _CACHE_LOCK:
+            _JSON_CACHE.clear()
+            _CACHE_GENERATION += 1
+        return
+    key = _path_key(path)
+    with _path_lock(key), _CACHE_LOCK:
+        _JSON_CACHE.pop(key, None)
+
+
+def deep_merge(base, extra):
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+API_KEYS = (("rewriter", "gemini"), ("rewriter", "openai"))
+
+
+def load_config():
+    with _CONFIG_LOCK:
+        saved = load_json(CONFIG_PATH, {})
+        saved.pop("guide_path", None)  # H3 Studio's single-guide key
+        cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
+        if cfg.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
+            cfg["sparse_attention"] = "fast"
+        secrets = load_json(SECRETS_PATH, {})
+        for a, b in API_KEYS:
+            if secrets.get(b):
+                cfg[a][b]["api_key"] = secrets[b]
+        return cfg
+
+
+def public_config(cfg):
+    """Config for the browser: API keys are never sent back, only whether one is stored."""
+    out = copy.deepcopy(cfg)
+    for a, b in API_KEYS:
+        sect = out[a][b]
+        sect["has_key"] = bool(sect.get("api_key"))
+        sect["api_key"] = ""
+    return out
+
+
+def save_config(new):
+    """An empty api_key from the form keeps the stored key; "__CLEAR__" removes it."""
+    with _CONFIG_LOCK:
+        old = load_config()
+        new = {k: copy.deepcopy(new[k]) for k in DEFAULT_CONFIG if k in new}
+        for a, b in API_KEYS:
+            sect = new.get(a, {}).get(b)
+            if isinstance(sect, dict):
+                sect.pop("has_key", None)
+                key = sect.get("api_key", "")
+                sect["api_key"] = "" if key == "__CLEAR__" else key.strip() or old[a][b].get("api_key", "")
+        secrets = {}
+        for a, b in API_KEYS:
+            sect = new.get(a, {}).get(b)
+            key = sect.pop("api_key", "") if isinstance(sect, dict) else old[a][b].get("api_key", "")
+            if key:
+                secrets[b] = key
+        stored = deep_merge(load_json(CONFIG_PATH, {}), new)
+        if stored.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
+            stored["sparse_attention"] = "fast"
+        for a, b in API_KEYS:  # keys written by older versions into config.json
+            stored.get(a, {}).get(b, {}).pop("api_key", None)
+        save_json(CONFIG_PATH, stored)
+        if secrets or SECRETS_PATH.exists():
+            SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            save_json(SECRETS_PATH, secrets)
+
+
+def comfy_input_dir(cfg, required=False):
+    value = cfg.get("comfy_input_dir")
+    if value and Path(value).is_dir():
+        return Path(value)
+    if required:
+        raise ValueError("找不到 ComfyUI 输入目录，请在 config.json 中将 comfy_input_dir 设为实际的 input 目录")
+    return None
+
+
+def comfy_output_dir(cfg):
+    value = (cfg.get("comfy_output_dir") or "").strip()
+    if value:
+        path = Path(value)
+        return path if path.is_dir() else None
+    if DATA != ROOT:
+        fallback = DATA / "output"
+        if fallback.is_dir():
+            return fallback
+    return None
+
+
+def safe_local_file(base, *parts):
+    clean = [str(p) for p in parts if p]
+    if not clean:
+        return None
+    for part in clean:
+        rel = Path(part)
+        if rel.is_absolute() or ".." in rel.parts:
+            return None
+    base_resolved = base.resolve()
+    candidate = base_resolved.joinpath(*clean)
+    if any(path.is_symlink() for path in (candidate, *candidate.parents) if base_resolved in path.parents):
+        return None
+    parent_resolved = candidate.parent.resolve()
+    if parent_resolved != base_resolved and base_resolved not in parent_resolved.parents:
+        return None
+    resolved = candidate.resolve()
+    if base_resolved not in resolved.parents:
+        return None
+    return candidate
+
+
+def restore_inputs(cfg):
+    """Library assets also live in ComfyUI's input folder. A fresh runtime (or a new ComfyUI) starts with
+    that folder empty while the library on Drive is intact, so put the copies back before the first job."""
+    inp = comfy_input_dir(cfg)
+    if inp is None:
+        return 0
+    restored = 0
+    for item in load_json(LIBRARY / "library.json", []):
+        dest = safe_local_file(inp, item["comfy_name"])
+        src = safe_local_file(LIBRARY, item["file"])
+        if dest is not None and src is not None and not dest.exists() and src.is_file():
+            shutil.copyfile(src, dest)
+            restored += 1
+    return restored
+
+
+def safe_child(base, rel):
+    path = (base / urllib.parse.unquote(rel)).resolve()
+    if base.resolve() not in path.parents:
+        raise ValueError("invalid path")
+    return path

@@ -1,0 +1,405 @@
+"""Short-film planning and serial segment generation."""
+import copy
+import json
+import logging
+import queue
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+from .jobs import cancel_job, generate, refresh_jobs
+from .media import add_output_to_library, asset, folder_action, media_path
+from .rewriter import rewrite, rewrite_gemini, rewrite_openai
+from .store import AGENT_PATH, JOBS_PATH, load_json, save_json
+
+
+AGENT_CPS = 4.0  # spoken characters per second a segment can carry
+AGENT_SYSTEM = """你是短片导演。用户给你几张参考图（标签：{labels}）和一句指示，你要规划一支 {total} 秒的短片，
+分成 {n} 段；每段是一次视频生成（4 到 15 秒），段与段会直接接在一起播放。
+
+只输出一个 JSON 对象，不要任何说明：
+{{"title": "片名",
+  "logline": "一句话说完整个故事",
+  "bible": {{"characters": [{{"ref": "图片1", "name": "名字", "look": "外观与服装，一句"}}],
+            "location": "主要场景、时间与光线，一句",
+            "style": "影像风格，一句"}},
+  "segments": [{{"seconds": 10,
+                "refs": ["图片1"],
+                "action": "这一段画面里实际发生的事：谁在画面哪一侧、做了什么具体动作、镜头怎么带",
+                "dialogue": [{{"who": "名字", "line": "台词"}}],
+                "sound": "环境声与音效",
+                "end_state": "这一段最后一刻的画面：每个人在哪、什么姿势、手上拿着什么"}}]}}
+
+规则：
+- 一段只做一件事；第 k 段从第 k-1 段的 end_state 开始，因果要接得上，最后一段要有收尾。
+- 每段的台词总字数不超过「秒数×4」；可以没有台词（dialogue 给空数组）。
+- refs 只能用上面列出的标签；角色出现在哪一段，那一段的 refs 就要有他的图。
+- 所有段的 seconds 加起来必须等于 {total}。
+- 写看得见、拍得出来的东西，不写心理活动。"""
+AGENT_REVISE = """下面是目前这部短片的规划 JSON。用户想修改：{message}
+
+只改用户要求的部分，其他段落一字不动；输出修改后的完整 JSON（同样格式、同样的总秒数 {total}）。
+
+目前的规划：
+{plan}"""
+AGENT_LOCK = threading.Lock()
+AGENT_CANCEL = set()
+AGENT_QUEUE = queue.Queue()
+AGENT_DISPATCHER_LOCK = threading.Lock()
+_AGENT_DISPATCHER = None
+
+
+def recover_stale_runs():
+    with AGENT_LOCK:
+        runs = agent_runs()
+        changed = False
+        for run in runs:
+            if run.get("status") in ("queued", "planning", "generating"):
+                run.update(status="error", error="服务重启已中断")
+                changed = True
+        if changed:
+            save_json(AGENT_PATH, runs)
+
+
+def agent_runs():
+    return load_json(AGENT_PATH, [])
+
+
+def agent_update(run_id, **fields):
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = None
+        for r in runs:
+            if r["id"] == run_id:
+                r.update(fields)
+                run = dict(r)
+                save_json(AGENT_PATH, runs)
+                break
+    return run
+
+
+def agent_log(run_id, text):
+    with AGENT_LOCK:
+        runs = agent_runs()
+        for r in runs:
+            if r["id"] == run_id:
+                r.setdefault("log", []).append([round(time.time()), text])
+                save_json(AGENT_PATH, runs)
+                break
+
+
+def agent_chat(cfg, system, parts):
+    """The planner: OpenAI-compatible (local MoE) or Gemini (key read from a file at call time)."""
+    ag = cfg["agent"]
+    knobs = {"temperature": float(ag["temperature"]), "top_p": 0.9, "max_length": 4096}
+    if ag.get("provider") == "gemini":
+        key_file = Path(ag.get("gemini_key_file") or "")
+        key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else cfg["rewriter"]["gemini"].get("api_key", "")
+        return rewrite_gemini({"api_key": key, "model": ag.get("gemini_model")}, knobs, system, parts, max_tokens=8192)
+    return rewrite_openai({"base_url": ag["base_url"], "api_key": "", "model": ag.get("model")}, knobs, system, parts,
+                          max_tokens=4096)
+
+
+def parse_contract(text):
+    text = re.sub(r"^```\w*\n|\n```$", "", (text or "").strip())
+    m = re.search(r"\{.*\}", text, flags=re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except ValueError:
+        try:  # the most common small-model slip: a trailing comma before } or ]
+            return json.loads(re.sub(r",\s*([}\]])", r"\1", m.group(0)))
+        except ValueError:
+            return None
+
+
+def spoken(seg):
+    return "".join(str(d.get("line", "")) for d in seg.get("dialogue") or [] if isinstance(d, dict))
+
+
+def check_contract(plan, labels, total):
+    """Local contract checks. Mechanical slips (durations) are fixed here; content problems are returned
+    as a list for one correction round, the way T8's quality layer sends a prompt back."""
+    errors, fixes = [], []
+    segs = plan.get("segments") if isinstance(plan, dict) else None
+    if not isinstance(segs, list) or not segs:
+        return plan, ["没有 segments 数组"], fixes
+    for k, seg in enumerate(segs, 1):
+        if not isinstance(seg, dict):
+            errors.append(f"第 {k} 段不是对象")
+            continue
+        try:
+            sec = float(seg.get("seconds", 0))
+        except (TypeError, ValueError):
+            sec = 0
+        if not 4 <= sec <= 15:
+            fixes.append(f"第 {k} 段 {sec:g} 秒 → 限制在 4–15 秒")
+            sec = min(15.0, max(4.0, sec or 8.0))
+        seg["seconds"] = sec
+        bad = [r for r in seg.get("refs") or [] if r not in labels]
+        if bad:
+            errors.append(f"第 {k} 段的 refs 用了不存在的标签 {bad}（只能用 {labels}）")
+        seg["refs"] = [r for r in seg.get("refs") or [] if r in labels]
+        if len(str(seg.get("action", ""))) < 15:
+            errors.append(f"第 {k} 段的 action 太短，要写出看得见的具体动作和镜头")
+        if not str(seg.get("end_state", "")).strip():
+            errors.append(f"第 {k} 段缺 end_state（下一段要从这里接）")
+        n_chars = len(re.sub(r"[\s，。！？、,.!?…「」\"']", "", spoken(seg)))
+        if n_chars > sec * AGENT_CPS * 1.25:
+            errors.append(f"第 {k} 段台词 {n_chars} 字，{sec:g} 秒最多约 {int(sec * AGENT_CPS)} 字：删短或拆段")
+    secs = [s["seconds"] for s in segs if isinstance(s, dict)]
+    if secs and abs(sum(secs) - total) > 0.5:  # rescale, then let the last segment absorb rounding
+        scale = total / sum(secs)
+        for s in segs[:-1]:
+            s["seconds"] = float(min(15, max(4, round(s["seconds"] * scale))))
+        segs[-1]["seconds"] = float(min(15, max(4, total - sum(s["seconds"] for s in segs[:-1]))))
+        fixes.append(f"总秒数 {sum(secs):g} → 依比例调成 {sum(s['seconds'] for s in segs):g}")
+    return plan, errors, fixes
+
+
+def agent_plan(cfg, run, revise=None):
+    """One planning call (+ at most one correction call). Returns the checked plan."""
+    labels = [f"图片{i}" for i in range(1, len(run["images"]) + 1)]
+    total = int(run["total"])
+    n = max(1, -(-total // 15))  # ceil(total / 15): fewest segments that fit, each ≤ 15 s
+    system = AGENT_SYSTEM.format(labels="、".join(labels) or "（没有参考图）", total=total, n=n)
+    parts = []
+    for label, aid in zip(labels, run["images"]):
+        with Image.open(media_path(asset(aid))) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((512, 512))
+            parts += [("text", f"{label}："), ("image", im)]
+    if revise:
+        parts.append(("text", AGENT_REVISE.format(message=revise, total=total,
+                                                  plan=json.dumps(run["plan"], ensure_ascii=False, indent=1))))
+    else:
+        parts.append(("text", f"指示：{run['instruction']}"))
+    t0 = time.time()
+    raw = agent_chat(cfg, system, parts)
+    plan = parse_contract(raw)
+    errors = ["输出不是合法的 JSON"] if plan is None else check_contract(plan, labels, total)[1]
+    rounds = 1
+    if errors:  # one correction round with the exact problems, like T8's correction_messages
+        if run["id"] in AGENT_CANCEL:
+            raise RuntimeError("已停止")
+        agent_log(run["id"], "契约检查没过，送回修正：" + "；".join(errors))
+        fix = parts + [("text", "你上一版的输出：\n" + raw[:6000] + "\n\n有这些问题，只修正它们，输出完整 JSON：\n- "
+                        + "\n- ".join(errors))]
+        raw2 = agent_chat(cfg, system, fix)
+        plan2 = parse_contract(raw2)
+        rounds = 2
+        if plan2 is not None:
+            plan, raw = plan2, raw2
+    if plan is None:
+        raise RuntimeError("规划模型没有给出合法的 JSON：" + raw[:300])
+    plan, errors, fixes = check_contract(plan, labels, total)
+    return plan, {"seconds": round(time.time() - t0, 1), "rounds": rounds, "errors": errors, "fixes": fixes}
+
+
+def segment_prompt(plan, k):
+    """A 🧸 参考 prompt for segment k: bible facts the segment needs, then what happens, all in plain Chinese
+    with @图片N tags. The 9B rewriter turns it into the official Ref2VA prompt."""
+    seg, bible = plan["segments"][k], plan.get("bible") or {}
+    refs = seg.get("refs") or []
+    lines = [x for x in (bible.get("style"), bible.get("location")) if x]
+    used = set()
+    for c in bible.get("characters") or []:
+        if isinstance(c, dict) and c.get("ref") in refs:
+            lines.append(f"{c.get('name', '')}（@{c['ref']}）：{c.get('look', '')}")
+            used.add(c["ref"])
+    for r in refs:
+        if r not in used:
+            lines.append(f"参考 @{r}")
+    if k > 0:
+        lines.append("紧接上一段的最后一刻：" + str(plan["segments"][k - 1].get("end_state", "")))
+    lines.append(str(seg.get("action", "")))
+    for d in seg.get("dialogue") or []:
+        if isinstance(d, dict) and d.get("line"):
+            lines.append(f"{d.get('who', '')}说：「{d['line']}」")
+    if seg.get("sound"):
+        lines.append("声音：" + str(seg["sound"]))
+    lines.append("这一段结束在：" + str(seg.get("end_state", "")))
+    return "\n".join(lines)
+
+
+def wait_job(cfg, job_id, run_id):
+    while True:
+        if run_id in AGENT_CANCEL:
+            raise RuntimeError("已停止")
+        job = next((j for j in refresh_jobs(cfg) if j["id"] == job_id), None)
+        if job is None:
+            raise RuntimeError("工作不见了（被移除了？）")
+        if job["status"] == "error":
+            raise RuntimeError(job.get("error") or "生成失败")
+        if job["status"] == "cancelled":
+            raise RuntimeError("生成任务已取消")
+        if job["status"] == "done":
+            return job
+        time.sleep(4)
+
+
+def agent_worker(cfg, run_id, start=0, revise=None):
+    try:
+        run = next((r for r in agent_runs() if r["id"] == run_id), None)
+        if run is None or run_id in AGENT_CANCEL:
+            return
+        cfg = copy.deepcopy(cfg)
+        cfg["agent"]["provider"] = run.get("planner") or cfg["agent"]["provider"]
+        if revise is not None or not run.get("plan"):
+            if agent_update(run_id, status="planning") is None:
+                return
+            plan, meta = agent_plan(cfg, run, revise)
+            if revise is not None:  # first segment whose contract changed; everything after it re-chains
+                old = run.get("plan") or {}
+                same_bible = old.get("bible") == plan.get("bible")
+                start = 0
+                if same_bible:
+                    olds = old.get("segments") or []
+                    while start < min(len(olds), len(plan["segments"])) and olds[start] == plan["segments"][start]:
+                        start += 1
+                agent_log(run_id, f"修改：{revise} → 从第 {start + 1} 段开始重做")
+            segs = (run.get("segments") or [])[:start] + [{"status": "waiting"} for _ in plan["segments"][start:]]
+            run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status="generating", final=None)
+            if run is None:
+                return
+            agent_log(run_id, f"规划完成（{meta['seconds']} 秒，{meta['rounds']} 轮）" +
+                      (f"；仍有提醒：{'；'.join(meta['errors'])}" if meta["errors"] else ""))
+        plan = run["plan"]
+        prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
+        for k in range(start, len(plan["segments"])):
+            if run_id in AGENT_CANCEL:
+                raise RuntimeError("已停止")
+            cur_run = next((r for r in agent_runs() if r["id"] == run_id), None)
+            if cur_run is None:
+                return
+            seg = plan["segments"][k]
+            tray = [{"id": aid, "use_audio": True, "extend": False} for aid in run["images"]]
+            if prev_asset and run.get("chain", True):
+                tray.append({"id": prev_asset, "use_audio": True, "extend": True})
+            req = {"mode": "ref", "prompt": segment_prompt(plan, k), "tray": tray, "seconds": seg["seconds"],
+                   "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
+                   "skill": run.get("skill", ""), "fast": bool(run.get("fast", True)), "seed": None}
+            segs = cur_run["segments"]
+            segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
+            if agent_update(run_id, segments=segs) is None:
+                return
+            req["final_prompt"] = rewrite(cfg, req)["prompt"]
+            if run_id in AGENT_CANCEL or next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+                return
+            job = generate(cfg, req)
+            segs[k].update(status="generating", job=job["id"])
+            if agent_update(run_id, segments=segs) is None:
+                try:
+                    cancel_job(cfg, job["id"])
+                except Exception:
+                    pass
+                return
+            job = wait_job(cfg, job["id"], run_id)
+            if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+                return
+            item = add_output_to_library(cfg, job["id"], run.get("folder"))
+            prev_asset = item["id"]
+            segs[k].update(status="done", asset=item["id"], video=job.get("full_video") or None)
+            if agent_update(run_id, segments=segs) is None:
+                return
+        last = agent_runs_get(run_id)["segments"][-1]
+        final_job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == last.get("job")), {})
+        agent_update(run_id, status="done", final={"full_video": final_job.get("full_video"), "video": final_job.get("video")})
+        agent_log(run_id, "完成 🎬")
+    except Exception as e:
+        agent_update(run_id, status="error", error=f"{type(e).__name__}: {e}")
+    finally:
+        AGENT_CANCEL.discard(run_id)
+
+
+def agent_runs_get(run_id):
+    return next(r for r in agent_runs() if r["id"] == run_id)
+
+
+def _agent_dispatcher():
+    while True:
+        cfg, run_id, start, revise = AGENT_QUEUE.get()
+        try:
+            agent_worker(cfg, run_id, start=start, revise=revise)
+        except Exception:
+            logging.exception("Agent task %s failed", run_id)
+        finally:
+            AGENT_QUEUE.task_done()
+
+
+def enqueue_agent_task(cfg, run_id, start=0, revise=None):
+    global _AGENT_DISPATCHER
+    with AGENT_DISPATCHER_LOCK:
+        if _AGENT_DISPATCHER is None or not _AGENT_DISPATCHER.is_alive():
+            _AGENT_DISPATCHER = threading.Thread(target=_agent_dispatcher, daemon=True)
+            _AGENT_DISPATCHER.start()
+    AGENT_QUEUE.put((cfg, run_id, start, revise))
+
+
+def agent_start(cfg, b):
+    images = [i for i in b.get("images", []) if asset(i)["kind"] == "image"]
+    if not b.get("instruction", "").strip():
+        raise ValueError("请写一句你想要的短片")
+    total = int(b.get("total", 30))
+    if not 8 <= total <= int(cfg["agent"]["max_seconds"]):
+        raise ValueError(f"短片长度要在 8 到 {cfg['agent']['max_seconds']} 秒之间")
+    run_id = uuid.uuid4().hex[:10]
+    folder = folder_action({"action": "create", "name": "🤖 " + b["instruction"][:12]})[-1]["id"]
+    run = {"id": run_id, "created": time.time(), "status": "queued", "instruction": b["instruction"], "images": images,
+           "total": total, "aspect": b.get("aspect", "9:16") if b.get("aspect") != "auto" else "9:16",
+           "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"), "skill": b.get("skill", ""),
+           "chain": bool(b.get("chain", True)), "fast": bool(b.get("fast", True)), "folder": folder,
+           "planner": b.get("planner") if b.get("planner") in ("openai", "gemini") else cfg["agent"]["provider"], "log": []}
+    with AGENT_LOCK:
+        runs = agent_runs()
+        runs.insert(0, run)
+        save_json(AGENT_PATH, runs)
+    enqueue_agent_task(cfg, run_id)
+    return run
+
+
+def agent_revise(cfg, b):
+    run_id, message = b["id"], b["message"]
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r["id"] == run_id), None)
+        if run is None:
+            raise ValueError("还没有规划可以改")
+        if run["status"] in ("queued", "planning", "generating"):
+            raise ValueError("这部短片还在做，等它好了再改（或先停止）")
+        if not run.get("plan"):
+            raise ValueError("还没有规划可以改")
+        run.update(status="queued")
+        run.pop("error", None)
+        save_json(AGENT_PATH, runs)
+    enqueue_agent_task(cfg, run_id, revise=message)
+    return run
+
+
+def agent_delete(cfg, run_id):
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r["id"] == run_id), None)
+        if run is not None:
+            if run.get("status") in ("queued", "planning", "generating"):
+                AGENT_CANCEL.add(run_id)
+            save_json(AGENT_PATH, [r for r in runs if r["id"] != run_id])
+    if run is not None:
+        for seg in run.get("segments") or []:
+            if seg.get("job") and seg.get("status") != "done":
+                try:
+                    cancel_job(cfg, seg["job"])
+                except Exception:
+                    pass
+    return {"ok": True}
+
+
+
+def agent_stop(run_id):
+    with AGENT_LOCK:
+        AGENT_CANCEL.add(run_id)
