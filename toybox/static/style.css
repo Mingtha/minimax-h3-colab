@@ -221,6 +221,7 @@ mark.m-image { background: #22b57340; } mark.m-video { background: #ff8a3d40; } 
 .job .jmeta span.st.running, .job .jmeta span.st.joining { background: #ffe3f0; }
 .job .jmeta span.st.queued, .job .jmeta span.st.cancelled { background: #eee; }
 .job .jmeta span.task { background: #e2e9ff; }
+.job .jmeta .model { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job .jprompt { font-size: 12px; max-height: 3.2em; overflow: hidden; font-weight: 600; }
 .job .jactions { display: flex; flex-wrap: wrap; gap: 6px; }
 .job .error { color: var(--danger); font-size: 12px; white-space: pre-wrap; font-weight: 700; }
@@ -301,7 +302,7 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
 .run { border: 3px solid var(--ink); border-radius: 18px; padding: 12px 14px; background: #fff; box-shadow: var(--pop); }
 .run-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
 .run h3 { margin: 0; font-size: 17px; font-weight: 900; min-width: 0; overflow-wrap: anywhere; }
-.run-head button { flex-shrink: 0; }
+.run-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .run .logline { color: var(--muted); font-weight: 700; margin-bottom: 8px; }
 .run .rmeta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; font-weight: 800; margin-bottom: 8px; }
 .run .rmeta span { border: 2px solid var(--ink); border-radius: 999px; padding: 1px 8px; }

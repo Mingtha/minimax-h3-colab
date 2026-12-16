@@ -27,6 +27,49 @@ const state = {
   config: null, unetInfo: new Map(), rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
 };
 
+const PREF_KEY = "h3toybox.prefs.v1";
+const PREF_SEGS = { aspect: "#aspectSeg", resolution: "#resSeg", intensity: "#intensitySeg", imageSize: "#imgSizeSeg" };
+const PREF_RANGES = ["seconds", "agentSeconds"];
+
+function loadPrefs() {
+  let prefs;
+  try {
+    prefs = JSON.parse(localStorage.getItem(PREF_KEY));
+  } catch {
+    return;
+  }
+  if (!prefs || typeof prefs !== "object") return;
+
+  for (const [key, id] of Object.entries(PREF_SEGS)) {
+    if ([...$(id).children].some(b => b.dataset.v === prefs[key])) state[key] = prefs[key];
+  }
+  if ([...$("#topTabs").children].some(b => b.dataset.top === prefs.top && !b.disabled)) state.top = prefs.top;
+  if ([...$("#modeTabs").children].some(b => b.dataset.mode === prefs.videoMode)) state.videoMode = prefs.videoMode;
+  for (const key of PREF_RANGES) {
+    const input = $(`#${key}`);
+    const value = prefs[key];
+    if (Number.isInteger(value) && value >= +input.min && value <= +input.max && (value - +input.min) % +input.step === 0) {
+      input.value = value;
+      $(`#${key}Val`).textContent = input.value;
+    }
+  }
+  if (typeof prefs.fastMode === "boolean") $("#fastMode").checked = prefs.fastMode;
+  if ([...$("#agentPlanner").options].some(o => o.value === prefs.agentPlanner)) $("#agentPlanner").value = prefs.agentPlanner;
+}
+
+function savePrefs() {
+  const { aspect, resolution, intensity, imageSize, top, videoMode } = state;
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify({
+      aspect, resolution, intensity, imageSize, top, videoMode,
+      seconds: +$("#seconds").value, agentSeconds: +$("#agentSeconds").value,
+      fastMode: $("#fastMode").checked, agentPlanner: $("#agentPlanner").value,
+    }));
+  } catch {
+    // Storage can be disabled by the browser.
+  }
+}
+
 // ------------------------------------------------------------ api
 async function api(path, body, raw) {
   const opt = body === undefined ? {} : raw ? { method: "POST", body, headers: raw } :
@@ -520,12 +563,15 @@ function renderJobs() {
   // keep playing videos untouched: only re-render cards whose content changed
   const html = state.jobs.map(j => {
     const skill = j.skill ? (state.config?.skills.find(s => s.id === j.skill)?.title || j.skill) : "";
+    const model = j.unet ? shortModelName(j.unet) : "";
     return `<div class="job" data-id="${j.id}">${jobMedia(j)}<div class="jbody">
       <div class="jmeta"><span class="st ${j.status}">${STATUS[j.status]}</span>
         <span class="task">${TASK_NAME[j.task] || "参考"}${j.extend ? "＋延伸" : ""}</span>
         <span>${j.width ? `${j.width}×${j.height}` : `${j.aspect} ${j.resolution}`}</span>
         ${j.mode === "image" ? `<span>${(j.refs || []).length} 张参考</span>` :
           `<span>${j.seconds}s</span><span>${INTENSITY[j.intensity] || j.intensity}</span>${skill ? `<span>${esc(skill)}</span>` : ""}`}
+        ${model ? `<span class="model" title="${esc(j.unet)}">${esc(model)}</span>` : ""}
+        ${j.steps ? `<span>${esc(j.steps)} 步</span>` : ""}
         <span>seed ${j.seed}</span><span>${new Date(j.created * 1000).toLocaleString()}</span></div>
       <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
       ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
@@ -568,11 +614,17 @@ function reuseJob(job) {
   state.tray = (job.tray || []).filter(t => assetById(t.id));
   state.first = job.first_id && assetById(job.first_id) ? job.first_id : null;
   state.last = job.last_id && assetById(job.last_id) ? job.last_id : null;
-  state.aspect = job.aspect; state.resolution = job.resolution; state.intensity = job.intensity;
-  $("#seconds").value = job.seconds; $("#secondsVal").textContent = job.seconds;
+  state.aspect = job.aspect || state.aspect;
+  state.resolution = job.resolution || state.resolution;
+  state.intensity = job.intensity || state.intensity;
+  if (job.seconds != null) {
+    $("#seconds").value = job.seconds;
+    $("#secondsVal").textContent = $("#seconds").value;
+  }
   $("#skill").value = job.skill || "";
   $("#seed").value = job.seed;
   syncSegs();
+  savePrefs();
   renderTray(); renderSlots(); renderLibrary();
   $("#rewriteText").value = job.final_prompt;
   $("#rewriteBox").hidden = false;
@@ -591,6 +643,7 @@ async function imageToVideo(job) {
   setTop("video");
   state.first = item.id; state.last = null; state.aspect = "auto";
   syncSegs(); renderSlots();
+  savePrefs();
   $("#prompt").value = "让这张图自然地动起来，延续画面里的情境：" + job.prompt.replace(MENTION_RE, "").trim();
   renderHighlight();
   // the rewrite switch is off in the picture tab (local provider); wait until it is restored for video,
@@ -614,8 +667,9 @@ async function startAgent() {
     await api("api/agent/start", {
       instruction: prompt, images, total: +$("#agentSeconds").value, aspect: state.aspect,
       resolution: state.resolution, intensity: state.intensity, planner: $("#agentPlanner").value,
+      fast: $("#fastMode").checked,
     });
-    toast("开始规划短片 🤖");
+    toast("短片已提交 🤖");
     loadRuns();
   } finally {
     setBusy(false);
@@ -631,19 +685,23 @@ function runCard(r) {
     return `<div class="aseg"><div><div class="sno">第 ${i + 1} 段</div><div>${s.seconds}s</div><span class="sst ${st}">${SEG_STATUS[st] || st}</span></div>
       <div>${esc(s.action)}${lines}<div class="hint">结尾：${esc(s.end_state)}</div></div></div>`;
   }).join("");
-  const fin = r.final?.full_video ? `outputs/${r.final.full_video}` : r.final?.video ? viewUrl(r.final.video) : "";
+  const fin = r.final && jobVideos(r.final)[0];
   return `<div class="run" data-id="${r.id}">
     <div class="run-head"><h3>${esc(plan.title || r.instruction.slice(0, 30))}</h3>
-      <button class="pill small" data-ract="del" title="删除此短片剧本记录">删除</button></div>
+      <div class="run-actions">
+        ${fin ? `<a class="pill small" href="${esc(fin.url)}" download="${esc(fin.name)}">⬇ 下载</a>` : ""}
+        <button class="pill small" data-ract="del" title="删除此短片剧本记录">删除</button>
+      </div></div>
     ${plan.logline ? `<div class="logline">${esc(plan.logline)}</div>` : ""}
     <div class="rmeta"><span>${RUN_STATUS[r.status] || r.status}</span><span>${r.total} 秒</span><span>${r.aspect} ${r.resolution}</span>
       <span>${r.planner === "gemini" ? "💎 Gemini" : "🧠 本地 MoE"}</span>
+      <span>${r.fast === false ? "全画质" : "快速"}</span>
       ${meta ? `<span>规划 ${meta.seconds} 秒・${meta.rounds} 轮</span>` : ""}</div>
     ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
-    ${fin ? `<video controls preload="metadata" src="${fin}"></video>` : ""}
+    ${fin ? `<video controls preload="metadata" src="${esc(fin.url)}"></video>` : ""}
     ${segs}
     ${r.status === "planning" || r.status === "generating" ? `<div class="revise"><button class="pill small" data-ract="stop">停止</button></div>` :
-      r.plan ? `<div class="revise"><input placeholder="想改什么？例：第二段改成下雨，她撑着伞" maxlength="200"><button class="pill small blue" data-ract="revise">✏️ 修改</button></div>` : ""}
+      r.plan && r.status !== "queued" ? `<div class="revise"><input placeholder="想改什么？例：第二段改成下雨，她撑着伞" maxlength="200"><button class="pill small blue" data-ract="revise">✏️ 修改</button></div>` : ""}
     <div class="rlog">${(r.log || []).slice(-4).map(l => esc(l[1])).join("<br>")}</div></div>`;
 }
 
@@ -655,7 +713,7 @@ async function loadRuns(force = false) {
   try { runs = await api("api/agent/runs"); } catch (e) { return; }
   if (seq !== loadRuns.seq || state.top !== "agent") return;
   const panel = $("#agentPanel");
-  const html = runs.slice(0, 5).map(runCard).join("") || `<div class="hint">还没有短片。放几张参考图、写一句话，按「🤖 开始做短片」。</div>`;
+  const html = runs.slice(0, 10).map(runCard).join("") || `<div class="hint">还没有短片。放几张参考图、写一句话，按「🤖 开始做短片」。</div>`;
   // keep a typed revision and a playing video intact: only redraw when something changed
   const el = document.activeElement;
   const typing = !force && panel.contains(el) && el.tagName === "INPUT" && el.value;
@@ -669,7 +727,7 @@ async function loadRuns(force = false) {
 async function loadConfig() {
   state.config = await api("api/config");
   const model = state.config.config.unet || "";
-  $("#activeModel span").textContent = modelFilename(model).replace(/\.(safetensors|gguf|ckpt)$/i, "") || "主模型";
+  $("#activeModel span").textContent = shortModelName(model) || "主模型";
   $("#activeModel").title = model;
   $("#activeModel").disabled = !model;
   updateFastHint();
@@ -710,7 +768,7 @@ async function checkRewriter() {
 }
 
 function syncSegs() {
-  for (const [id, key] of [["#aspectSeg", "aspect"], ["#resSeg", "resolution"], ["#intensitySeg", "intensity"], ["#imgSizeSeg", "imageSize"]])
+  for (const [key, id] of Object.entries(PREF_SEGS))
     for (const b of $(id).children) b.classList.toggle("active", b.dataset.v === state[key]);
 }
 
@@ -732,6 +790,7 @@ function keyPlaceholder(el, has) {
 }
 
 function modelFilename(name) { return name.split(/[\\/]/).pop(); }
+function shortModelName(name) { return modelFilename(name).replace(/\.(safetensors|gguf|ckpt)$/i, ""); }
 
 function updateFastHint() {
   if (!state.config) return;
@@ -914,10 +973,17 @@ function bind() {
     }
   });
   for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
-  $("#fastMode").addEventListener("change", updateFastHint);
+  $("#fastMode").addEventListener("change", () => { updateFastHint(); savePrefs(); });
+  $("#agentPlanner").addEventListener("change", savePrefs);
   $("#cfgUnet").addEventListener("change", renderModelSettings);
-  $("#topTabs").addEventListener("click", e => { const b = e.target.closest("[data-top]"); if (b && !b.disabled) setTop(b.dataset.top); });
-  $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
+  $("#topTabs").addEventListener("click", e => {
+    const b = e.target.closest("[data-top]");
+    if (b && !b.disabled) { setTop(b.dataset.top); savePrefs(); }
+  });
+  $("#modeTabs").addEventListener("click", e => {
+    const b = e.target.closest("[data-mode]");
+    if (b) { setMode(b.dataset.mode); savePrefs(); }
+  });
   $("#libTabs").addEventListener("click", e => {
     if (!e.target.dataset.kind) return;
     state.libKind = e.target.dataset.kind;
@@ -1004,14 +1070,14 @@ function bind() {
     if (mi) { e.preventDefault(); insertMention(menu.items[+mi.dataset.i].label, menu.start); }
   });
 
-  for (const [id, key] of [["#aspectSeg", "aspect"], ["#resSeg", "resolution"], ["#intensitySeg", "intensity"], ["#imgSizeSeg", "imageSize"]])
-    $(id).addEventListener("click", e => { if (e.target.dataset.v) { state[key] = e.target.dataset.v; syncSegs(); } });
-  $("#seconds").addEventListener("input", e => { $("#secondsVal").textContent = e.target.value; markStale(); });
+  for (const [key, id] of Object.entries(PREF_SEGS))
+    $(id).addEventListener("click", e => { if (e.target.dataset.v) { state[key] = e.target.dataset.v; syncSegs(); savePrefs(); } });
+  $("#seconds").addEventListener("input", e => { $("#secondsVal").textContent = e.target.value; markStale(); savePrefs(); });
   $("#skill").addEventListener("change", markStale);
   $("#btnRewrite").addEventListener("click", () => doRewrite().catch(e => toast(e.message, true)));
   $("#btnGenerate").addEventListener("click", doGenerate);
   $("#btnAgent").addEventListener("click", () => startAgent().catch(e => toast(e.message, true)));
-  $("#agentSeconds").addEventListener("input", e => ($("#agentSecondsVal").textContent = e.target.value));
+  $("#agentSeconds").addEventListener("input", e => { $("#agentSecondsVal").textContent = e.target.value; savePrefs(); });
   $("#agentPanel").addEventListener("click", async e => {
     const run = e.target.closest(".run")?.dataset.id;
     const act = e.target.dataset.ract;
@@ -1019,7 +1085,7 @@ function bind() {
     if (act === "revise") {
       const input = e.target.closest(".run").querySelector(".revise input");
       if (!input.value.trim()) return toast("写一句想怎么改", true);
-      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; toast("收到，重新规划中…"); loadRuns(true); })
+      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; toast("修改已提交"); loadRuns(true); })
         .catch(err => toast(err.message, true));
     }
     if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("会在这一段做完后停下")).catch(err => toast(err.message, true));
@@ -1085,10 +1151,15 @@ function bind() {
 }
 
 (async function init() {
-  bind();
-  setMode("ref");
   try {
     await loadConfig();
+  } catch (e) { toast(e.message, true); }
+  loadPrefs();
+  syncSegs();
+  updateFastHint();
+  setTop(state.top);
+  bind();
+  try {
     await loadLibrary();
   } catch (e) { toast(e.message, true); }
   loadJobs();

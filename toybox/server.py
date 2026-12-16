@@ -16,14 +16,17 @@ import copy
 import http.client
 import io
 import json
+import logging
 import mimetypes
 import os
+import queue
 import random
 import re
 import shutil
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -98,7 +101,7 @@ DEFAULT_CONFIG = {
     # extension (H3 Motion Context): frames of the source tail pinned into the new clip
     "extend": {
         "context_length": "22",
-        "audio_context_length": 24,
+        "audio_context_length": 18,
         "tail_seconds": 3.0,
         "hold": "pinned",
         "geiru_drop": False,
@@ -1256,10 +1259,20 @@ def conform(src_path, dest, width, height, has_audio, tail=None):
     subprocess.run(cmd, check=True, capture_output=True)
 
 
-def join_clips(first, second, dest):
-    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
-           "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
-           "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
+def join_clips(first, second, dest, *, width, height, first_has_audio=True):
+    if not first_has_audio:
+        with tempfile.TemporaryDirectory(dir=Path(dest).parent) as tmp:
+            conformed = Path(tmp) / "source.mp4"
+            conform(first, conformed, width, height, False)
+            join_clips(conformed, second, dest, width=width, height=height)
+        return
+
+    filters = (f"[0:v]fps={FPS},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1[v0];"
+               f"[1:v]fps={FPS},setsar=1[v1];"
+               "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];"
+               "[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
+               "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
+    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex", filters,
            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", JOIN_CRF, "-preset", "veryfast",
            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
     subprocess.run(cmd, check=True, capture_output=True)
@@ -1338,7 +1351,8 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
             "context_frames": ["ec", 0], "audio_vae": [N_AVAE, 0], "context_audio": ["ec", 1]}}
         wf[N_SAMPLER]["inputs"]["positive"] = ["mc", 0]
         wf["mt"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
-            "images": images, "trim_frames": ["mc", 1], "audio": audio, "fps": float(FPS), "match_tail": True}}
+            "images": images, "trim_frames": ["mc", 1], "audio": audio, "fps": float(FPS),
+            "match_tail": True, "level_first_frame": True}}
         images, audio = ["mt", 0], ["mt", 1]
 
     wf["cv"] = {"class_type": "CreateVideo", "inputs": {"images": images, "audio": audio, "fps": float(FPS)}}
@@ -1637,16 +1651,20 @@ def saved_video(entry):
 
 
 def finish_extend(cfg, job):
-    """Join the conformed source and the new clip into one longer video."""
+    """Join the source and the new clip, adding a silent track if needed."""
     part = OUTPUTS / f"{job['id']}_part.mp4"
     full_src = OUTPUTS / f"{job['id']}_src.mp4"
     try:
         src = asset(job["extend"]["source_id"])
         OUTPUTS.mkdir(exist_ok=True)
         comfy_download(cfg, job["video"], part)
-        conform(LIBRARY / src["file"], full_src, job["width"], job["height"], src.get("has_audio"))
         name = f"{job['id']}_full.mp4"
-        join_clips(full_src, part, OUTPUTS / name)
+        first = LIBRARY / src["file"]
+        width, height = job["width"], job["height"]
+        if not src.get("has_audio", False):
+            conform(first, full_src, width, height, False)
+            first = full_src
+        join_clips(first, part, OUTPUTS / name, width=width, height=height, first_has_audio=True)
         return name
     finally:
         for path in (part, full_src):
@@ -1910,6 +1928,9 @@ AGENT_REVISE = """下面是目前这部短片的规划 JSON。用户想修改：
 AGENT_LOCK = threading.Lock()
 REFRESH_LOCK = threading.Lock()
 AGENT_CANCEL = set()
+AGENT_QUEUE = queue.Queue()
+AGENT_DISPATCHER_LOCK = threading.Lock()
+_AGENT_DISPATCHER = None
 
 
 def recover_stale_state(cfg):
@@ -2115,11 +2136,14 @@ def wait_job(cfg, job_id, run_id):
 
 def agent_worker(cfg, run_id, start=0, revise=None):
     try:
-        run = next(r for r in agent_runs() if r["id"] == run_id)
+        run = next((r for r in agent_runs() if r["id"] == run_id), None)
+        if run is None or run_id in AGENT_CANCEL:
+            return
         cfg = copy.deepcopy(cfg)
         cfg["agent"]["provider"] = run.get("planner") or cfg["agent"]["provider"]
         if revise is not None or not run.get("plan"):
-            agent_update(run_id, status="planning")
+            if agent_update(run_id, status="planning") is None:
+                return
             plan, meta = agent_plan(cfg, run, revise)
             if revise is not None:  # first segment whose contract changed; everything after it re-chains
                 old = run.get("plan") or {}
@@ -2150,7 +2174,7 @@ def agent_worker(cfg, run_id, start=0, revise=None):
                 tray.append({"id": prev_asset, "use_audio": True, "extend": True})
             req = {"mode": "ref", "prompt": segment_prompt(plan, k), "tray": tray, "seconds": seg["seconds"],
                    "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
-                   "skill": run.get("skill", ""), "fast": True, "seed": None}
+                   "skill": run.get("skill", ""), "fast": bool(run.get("fast", True)), "seed": None}
             segs = cur_run["segments"]
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
             if agent_update(run_id, segments=segs) is None:
@@ -2188,6 +2212,26 @@ def agent_runs_get(run_id):
     return next(r for r in agent_runs() if r["id"] == run_id)
 
 
+def _agent_dispatcher():
+    while True:
+        cfg, run_id, start, revise = AGENT_QUEUE.get()
+        try:
+            agent_worker(cfg, run_id, start=start, revise=revise)
+        except Exception:
+            logging.exception("Agent task %s failed", run_id)
+        finally:
+            AGENT_QUEUE.task_done()
+
+
+def enqueue_agent_task(cfg, run_id, start=0, revise=None):
+    global _AGENT_DISPATCHER
+    with AGENT_DISPATCHER_LOCK:
+        if _AGENT_DISPATCHER is None or not _AGENT_DISPATCHER.is_alive():
+            _AGENT_DISPATCHER = threading.Thread(target=_agent_dispatcher, daemon=True)
+            _AGENT_DISPATCHER.start()
+    AGENT_QUEUE.put((cfg, run_id, start, revise))
+
+
 def agent_start(cfg, b):
     images = [i for i in b.get("images", []) if asset(i)["kind"] == "image"]
     if not b.get("instruction", "").strip():
@@ -2200,24 +2244,32 @@ def agent_start(cfg, b):
     run = {"id": run_id, "created": time.time(), "status": "queued", "instruction": b["instruction"], "images": images,
            "total": total, "aspect": b.get("aspect", "9:16") if b.get("aspect") != "auto" else "9:16",
            "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"), "skill": b.get("skill", ""),
-           "chain": bool(b.get("chain", True)), "folder": folder,
+           "chain": bool(b.get("chain", True)), "fast": bool(b.get("fast", True)), "folder": folder,
            "planner": b.get("planner") if b.get("planner") in ("openai", "gemini") else cfg["agent"]["provider"], "log": []}
     with AGENT_LOCK:
         runs = agent_runs()
         runs.insert(0, run)
         save_json(AGENT_PATH, runs)
-    threading.Thread(target=agent_worker, args=(cfg, run_id), daemon=True).start()
+    enqueue_agent_task(cfg, run_id)
     return run
 
 
 def agent_revise(cfg, b):
-    run = agent_runs_get(b["id"])
-    if run["status"] in ("planning", "generating"):
-        raise ValueError("这部短片还在做，等它好了再改（或先停止）")
-    if not run.get("plan"):
-        raise ValueError("还没有规划可以改")
-    threading.Thread(target=agent_worker, args=(cfg, run["id"]), kwargs={"revise": b["message"]}, daemon=True).start()
-    return agent_update(run["id"], status="planning")
+    run_id, message = b["id"], b["message"]
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r["id"] == run_id), None)
+        if run is None:
+            raise ValueError("还没有规划可以改")
+        if run["status"] in ("queued", "planning", "generating"):
+            raise ValueError("这部短片还在做，等它好了再改（或先停止）")
+        if not run.get("plan"):
+            raise ValueError("还没有规划可以改")
+        run.update(status="queued")
+        run.pop("error", None)
+        save_json(AGENT_PATH, runs)
+    enqueue_agent_task(cfg, run_id, revise=message)
+    return run
 
 
 def agent_delete(cfg, run_id):
