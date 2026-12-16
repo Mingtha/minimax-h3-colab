@@ -130,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.proxy_view(store.load_config(), url.query, head_only)
             if head_only:
                 return self.send_error(404)
+            if url.path == "/api/ui-prefs":
+                return self.send_json(store.load_ui_prefs())
             cfg = store.load_config()
             if url.path == "/api/folders":
                 return self.send_json(store.load_json(store.FOLDERS_PATH, []))
@@ -162,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         try:
+            if url.path == "/api/ui-prefs":
+                saved = store.save_ui_prefs(self.body_json())
+                return self.send_json({"ok": True, "prefs": saved})
             cfg = store.load_config()
             if url.path == "/api/upload":
                 name = urllib.parse.unquote(self.headers.get("X-Filename", "upload"))

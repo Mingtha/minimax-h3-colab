@@ -20,7 +20,7 @@ async function init() {
   try {
     await loadConfig();
   } catch (e) { toast(e.message, true); }
-  loadPrefs();
+  loadPrefs(state.config?.ui_prefs);
   syncSegs();
   updateFastHint();
   setTop(state.top);

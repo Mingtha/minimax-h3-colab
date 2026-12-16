@@ -23,24 +23,18 @@ export const PICTURE_TRAY = new Set(["image", "agent"]);
 export const state = {
   library: [], folders: [], folder: null, tray: [], libKind: "all", mode: "ref", first: null, last: null,
   aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K", top: "video", videoMode: "ref",
+  useRewrite: true,
   config: null, unetInfo: new Map(), rewriterModels: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
 };
 
-const PREF_KEY = "h3toybox.prefs.v1";
 export const PREF_SEGS = { aspect: "#aspectSeg", resolution: "#resSeg", intensity: "#intensitySeg", imageSize: "#imgSizeSeg" };
 const PREF_RANGES = ["seconds", "agentSeconds"];
 
-export function loadPrefs() {
-  let prefs;
-  try {
-    prefs = JSON.parse(localStorage.getItem(PREF_KEY));
-  } catch {
-    return;
-  }
-  if (!prefs || typeof prefs !== "object") return;
+export function loadPrefs(prefs = state.config?.ui_prefs) {
+  if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) return;
 
   for (const [key, id] of Object.entries(PREF_SEGS)) {
-    if ([...$(id).children].some(b => b.dataset.v === prefs[key])) state[key] = prefs[key];
+    if ([...$(id).children].some(b => b.dataset.v && b.dataset.v === prefs[key])) state[key] = prefs[key];
   }
   if ([...$("#topTabs").children].some(b => b.dataset.top === prefs.top && !b.disabled)) state.top = prefs.top;
   if ([...$("#modeTabs").children].some(b => b.dataset.mode === prefs.videoMode)) state.videoMode = prefs.videoMode;
@@ -54,20 +48,75 @@ export function loadPrefs() {
   }
   if (typeof prefs.fastMode === "boolean") $("#fastMode").checked = prefs.fastMode;
   if ([...$("#agentPlanner").options].some(o => o.value === prefs.agentPlanner)) $("#agentPlanner").value = prefs.agentPlanner;
-}
-
-export function savePrefs() {
-  const { aspect, resolution, intensity, imageSize, top, videoMode } = state;
-  try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({
-      aspect, resolution, intensity, imageSize, top, videoMode,
-      seconds: +$("#seconds").value, agentSeconds: +$("#agentSeconds").value,
-      fastMode: $("#fastMode").checked, agentPlanner: $("#agentPlanner").value,
-    }));
-  } catch {
-    // Storage can be disabled by the browser.
+  if ([...$("#skill").options].some(o => o.value === prefs.skill)) $("#skill").value = prefs.skill;
+  if (typeof prefs.useRewrite === "boolean") {
+    state.useRewrite = prefs.useRewrite;
+    if (!$("#useRewrite").disabled) $("#useRewrite").checked = state.useRewrite;
   }
 }
+
+function collectPrefs() {
+  const { aspect, resolution, intensity, imageSize, top, videoMode, useRewrite } = state;
+  return {
+    aspect, resolution, intensity, imageSize, top, videoMode, useRewrite,
+    seconds: +$("#seconds").value, agentSeconds: +$("#agentSeconds").value,
+    fastMode: $("#fastMode").checked, agentPlanner: $("#agentPlanner").value, skill: $("#skill").value,
+  };
+}
+
+let prefsTimer = null;
+let pendingPrefs = null;
+let savingPrefs = false;
+let flushOnHide = false;
+
+export function savePrefs() {
+  pendingPrefs = collectPrefs();
+  if (state.config) state.config.ui_prefs = pendingPrefs;
+  clearTimeout(prefsTimer);
+  flushOnHide = false;
+  prefsTimer = setTimeout(() => {
+    prefsTimer = null;
+    sendPendingPrefs();
+  }, 250);
+}
+
+async function sendPendingPrefs() {
+  if (savingPrefs || prefsTimer !== null || !pendingPrefs) return;
+  const payload = pendingPrefs;
+  const keepalive = flushOnHide;
+  pendingPrefs = null;
+  flushOnHide = false;
+  savingPrefs = true;
+  try {
+    if (keepalive) {
+      const body = new Blob([JSON.stringify(payload)], { type: "application/json" });
+      if (navigator.sendBeacon?.("api/ui-prefs", body)) return;
+      const response = await fetch("api/ui-prefs", { method: "POST", body, keepalive: true });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    } else {
+      await api("api/ui-prefs", payload);
+    }
+  } catch (error) {
+    console.warn("保存界面偏好失败", error);
+  } finally {
+    savingPrefs = false;
+    sendPendingPrefs();
+  }
+}
+
+function flushPrefs() {
+  if (!pendingPrefs) return;
+  clearTimeout(prefsTimer);
+  prefsTimer = null;
+  flushOnHide = true;
+  // Wait for an older POST so it cannot overwrite the latest snapshot.
+  sendPendingPrefs();
+}
+
+window.addEventListener("pagehide", flushPrefs);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushPrefs();
+});
 
 export async function api(path, body, raw) {
   const opt = body === undefined ? {} : raw ? { method: "POST", body, headers: raw } :

@@ -7,7 +7,7 @@ from .comfy import N_IMG_SAMPLER, N_SAMPLER
 from .media import asset, last_frame, library_index
 from .store import (
     DEFAULT_CONFIG, DEFAULT_STATS, FPS, LIBRARY, REF_WORK, STATS_LOCK, STATS_PATH, TEMPLATE_PATH,
-    comfy_input_dir, load_config, load_json, public_config, save_json,
+    comfy_input_dir, load_config, load_json, load_ui_prefs, public_config, save_json,
 )
 
 
@@ -532,6 +532,7 @@ def config_details(cfg, *, skills):
     stats = load_json(STATS_PATH, DEFAULT_STATS)
     return {
         "config": public_config(dict(cfg, unet=unet)), "skills": skills,
+        "ui_prefs": load_ui_prefs(),
         "aspects": list(ASPECTS), "image_sizes": list(IMAGE_SIZES),
         "lora_nodes": loras, "rewrite_seconds": stats["rewrite"],
         "unet_info": info, "unet_accelerated": info["accelerated"],

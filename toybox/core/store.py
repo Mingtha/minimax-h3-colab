@@ -17,6 +17,7 @@ DATA = Path(os.environ.get("H3TOYBOX_DATA") or ROOT)
 LIBRARY = DATA / "library"
 OUTPUTS = DATA / "outputs"
 CONFIG_PATH = DATA / "config.json"
+UI_PREFS_PATH = DATA / "ui_prefs.json"
 JOBS_PATH = DATA / "jobs.json"
 FOLDERS_PATH = LIBRARY / "folders.json"
 STATS_PATH = DATA / "stats.json"
@@ -140,6 +141,13 @@ _PATH_LOCKS = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_GENERATION = 0
 _CONFIG_LOCK = threading.RLock()
+_UI_PREFS_LOCK = threading.Lock()
+_UI_PREF_TYPES = {
+    "aspect": str, "resolution": str, "intensity": str, "imageSize": str,
+    "top": str, "videoMode": str, "agentPlanner": str, "skill": str,
+    "seconds": int, "agentSeconds": int,
+    "fastMode": bool, "useRewrite": bool,
+}
 _MISSING = object()
 _UNCACHED = object()
 
@@ -215,6 +223,36 @@ def invalidate_cache(path=None):
     key = _path_key(path)
     with _path_lock(key), _CACHE_LOCK:
         _JSON_CACHE.pop(key, None)
+
+
+def _sanitize_ui_prefs(data):
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key, expected in _UI_PREF_TYPES.items() if type(data.get(key)) is expected}
+
+
+def _read_ui_prefs():
+    try:
+        return _sanitize_ui_prefs(load_json(UI_PREFS_PATH, {}))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+
+
+def load_ui_prefs():
+    with _UI_PREFS_LOCK:
+        return _read_ui_prefs()
+
+
+def save_ui_prefs(data):
+    if not isinstance(data, dict):
+        raise ValueError("界面偏好必须是对象")
+    prefs = _sanitize_ui_prefs(data)
+    with _UI_PREFS_LOCK:
+        merged = _read_ui_prefs()
+        merged.update(prefs)
+        UI_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        save_json(UI_PREFS_PATH, merged)
+        return merged
 
 
 def deep_merge(base, extra):

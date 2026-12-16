@@ -10,8 +10,11 @@ export async function loadConfig() {
   $("#activeModel").title = model;
   $("#activeModel").disabled = !model;
   updateFastHint();
-  $("#skill").innerHTML = `<option value="">不使用</option>` +
-    state.config.skills.map(s => `<option value="${s.id}">${esc(s.title)}</option>`).join("");
+  const skill = $("#skill");
+  const selectedSkill = skill.value;
+  skill.innerHTML = `<option value="">不使用</option>` +
+    state.config.skills.map(s => `<option value="${esc(s.id)}">${esc(s.title)}</option>`).join("");
+  if ([...skill.options].some(o => o.value === selectedSkill)) skill.value = selectedSkill;
   $("#aspectSeg").innerHTML = `<button data-v="auto" title="首尾帧跟着首帧、延伸跟着原片；生图跟着第一张参考图">自动</button>` +
     state.config.aspects.map(a => `<button data-v="${a}">${a}</button>`).join("");
   $("#imgSizeSeg").innerHTML = (state.config.image_sizes || []).map(v => `<button data-v="${v}">${v}</button>`).join("");
@@ -44,8 +47,7 @@ export async function checkRewriter() {
   const ok = remote || (!imageLocal && installed);
   $("#rewriteHintBtn").hidden = installed !== false;
   const sw = $("#useRewrite");
-  if (!ok) sw.checked = false;
-  else if (sw.disabled) sw.checked = true;
+  sw.checked = ok ? state.useRewrite : false;
   sw.disabled = !ok;
   $("#btnRewrite").disabled = state.busy || !ok;
   sw.closest("label").title = ok ? "" : imageLocal ? "图片的改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用）；Qwen 直接看得懂你的描述"

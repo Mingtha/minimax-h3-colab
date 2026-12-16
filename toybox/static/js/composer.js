@@ -374,7 +374,11 @@ export function bindComposer({ startAgent, loadJobs }) {
   for (const [key, id] of Object.entries(PREF_SEGS))
     $(id).addEventListener("click", e => { if (e.target.dataset.v) { state[key] = e.target.dataset.v; syncSegs(); savePrefs(); } });
   $("#seconds").addEventListener("input", e => { $("#secondsVal").textContent = e.target.value; markStale(); savePrefs(); });
-  $("#skill").addEventListener("change", markStale);
+  $("#skill").addEventListener("change", () => { markStale(); savePrefs(); });
+  $("#useRewrite").addEventListener("change", e => {
+    state.useRewrite = e.target.checked;
+    savePrefs();
+  });
   $("#btnRewrite").addEventListener("click", () => doRewrite().catch(e => toast(e.message, true)));
   $("#btnGenerate").addEventListener("click", () => doGenerate(loadJobs));
 }

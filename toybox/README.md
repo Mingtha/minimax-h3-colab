@@ -65,7 +65,7 @@ SelfLift 默认将步数平分给低分辨率与高分辨率采样，并按当�
 
 ## 💾 资料放在哪里
 
-用户做出来的东西都放在 `H3TOYBOX_DATA`（未设置就是程序文件夹本身）：`library/`（含 `folders.json`）、`outputs/`、`jobs.json`、`stats.json`、`config.json`。
+用户做出来的东西都放在 `H3TOYBOX_DATA`（未设置就是程序文件夹本身）：`library/`（含 `folders.json`）、`outputs/`、`jobs.json`、`stats.json`、`config.json`、`ui_prefs.json`（界面生成参数偏好）。
 API 密钥另外存在 `H3TOYBOX_SECRETS`（默认 `DATA/secrets.json`），不写进 `config.json`。
 启动时 `restore_inputs()` 会把素材库里、但 ComfyUI input 文件夹缺的文件补回去（新的运行时 input 是空的）。
 
