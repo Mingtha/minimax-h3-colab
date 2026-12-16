@@ -1,0 +1,249 @@
+import { $, state, api, toast, esc, assetById, fmtEta, MENTION_RE, TASK_NAME, shortModelName, syncSegs, savePrefs } from "./state.js";
+
+import { setTop, renderTray, renderSlots, renderHighlight, markStale, signature, doGenerate } from "./composer.js";
+
+import { renderLibrary } from "./library.js";
+
+import { checkRewriter } from "./settings.js";
+
+const STATUS = { queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败", cancelled: "已取消" };
+const STAGE = {
+  queued: "排队等 ComfyUI 有空…", prepare: "准备素材、加载模型", draw: "一笔一笔画出来", low: "先画出低分辨率的动作与构图",
+  high: "长出高分辨率的细节", decode: "解码画面与声音、存档", join: "把新片段接回原片",
+};
+const INTENSITY = { off: "文戏", low: "动作·低", mid: "动作·中", high: "动作·高" };
+
+function viewUrl(v) { return `api/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder || "")}&type=${encodeURIComponent(v.type || "output")}`; }
+
+export function jobVideos(j) {
+  const videos = [];
+  if (j.full_video) videos.push({ tab: "full", label: "完整版", url: `outputs/${encodeURIComponent(j.full_video)}`, name: j.full_video });
+  if (j.video) videos.push({ tab: "part", label: j.full_video ? "只看新片段" : "视频", url: viewUrl(j.video), name: j.video.filename });
+  return videos;
+}
+
+function currentVideo(j, videos) {
+  return videos.find(v => v.tab === state.videoTab[j.id]) || videos[0];
+}
+
+function jobDownload(j) {
+  if (j.status !== "done") return "";
+  const media = j.image ? { url: viewUrl(j.image), name: j.image.filename } : currentVideo(j, jobVideos(j));
+  return media ? `<a class="pill small" href="${esc(media.url)}" download="${esc(media.name)}">⬇ 下载</a>` : "";
+}
+
+function jobMedia(j) {
+  if (j.mode === "image" && j.status === "done" && j.image) {
+    return `<div class="media"><a href="${viewUrl(j.image)}" target="_blank"><img class="result" src="${viewUrl(j.image)}" alt=""></a></div>`;
+  }
+  if (j.status === "done" && (j.video || j.full_video)) {
+    const tabs = jobVideos(j);
+    const cur = currentVideo(j, tabs);
+    return `<div class="media"><video controls preload="metadata" src="${cur.url}"></video></div>` +
+      (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button data-tab="${t.tab}" class="${t.tab === cur.tab ? "active" : ""}">${t.label}</button>`).join("")}</div>` : "");
+  }
+  if (j.status === "error") {
+    return `<div class="stage err"><img src="static/img/oops.png" alt=""><div class="slabel">哎呀，这次没做出来</div></div>`;
+  }
+  if (j.status === "cancelled" || j.status === "done") return "";
+  const p = j.progress || { stage: "queued", percent: 0 };
+  const color = p.stage === "high" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
+  return `<div class="stage run"><img src="static/img/mascot.png" alt="">
+    <div class="slabel">${STAGE[p.stage] || "生成中"}</div>
+    <div class="bar ${color}"><i style="width:${p.percent}%"></i></div>
+    <div class="eta">${p.percent}% · ${fmtEta(p.eta)}${p.live === false ? "（进度监看未连接，时间是估的）" : ""}</div></div>`;
+}
+
+const pendingDeletes = new Set();
+let pollSequence = 0;
+
+export async function loadJobs() {
+  const sequence = ++pollSequence;
+  let jobs;
+  try {
+    jobs = await api("api/jobs");
+  } catch {
+    if (sequence === pollSequence) schedulePoll(true);
+    return;
+  }
+  if (sequence !== pollSequence) return;
+  jobs = jobs.filter(job => !pendingDeletes.has(job.id));
+  const completed = new Set();
+  for (const j of jobs) {
+    const prev = state.seenStatus[j.id];
+    if (prev && prev !== "done" && j.status === "done") completed.add(j.id);
+    state.seenStatus[j.id] = j.status;
+  }
+  state.jobs = jobs;
+  renderJobs();
+  for (const card of $("#jobList").children) {
+    if (!completed.has(card.dataset.id)) continue;
+    const media = $(".media", card);
+    if (!media) continue;
+    media.insertAdjacentHTML("afterbegin", `<img class="cheer" src="static/img/cheer.png" alt="">`);
+    const cheer = media.firstElementChild;
+    setTimeout(() => cheer.remove(), 4000);
+  }
+  schedulePoll(jobs.some(j => ["queued", "running", "joining"].includes(j.status)));
+}
+
+function renderJobs() {
+  const list = $("#jobList");
+  const existing = new Map([...list.children].filter(card => card.classList.contains("job"))
+    .map(card => [card.dataset.id, card]));
+  const empty = list.querySelector(":scope > .hint");
+  if (state.jobs.length && empty) empty.remove();
+  const order = [];
+  for (const j of state.jobs) {
+    const skill = j.skill ? (state.config?.skills.find(s => s.id === j.skill)?.title || j.skill) : "";
+    const model = j.unet ? shortModelName(j.unet) : "";
+    const h = `<div class="job" data-id="${j.id}">${jobMedia(j)}<div class="jbody">
+      <div class="jmeta"><span class="st ${j.status}">${STATUS[j.status]}</span>
+        <span class="task">${TASK_NAME[j.task] || "参考"}${j.extend ? "＋延伸" : ""}</span>
+        <span>${j.width ? `${j.width}×${j.height}` : `${j.aspect} ${j.resolution}`}</span>
+        ${j.mode === "image" ? `<span>${(j.refs || []).length} 张参考</span>` :
+          `<span>${j.seconds}s</span><span>${INTENSITY[j.intensity] || j.intensity}</span>${skill ? `<span>${esc(skill)}</span>` : ""}`}
+        ${model ? `<span class="model" title="${esc(j.unet)}">${esc(model)}</span>` : ""}
+        ${j.steps ? `<span>${esc(j.steps)} 步</span>` : ""}
+        <span>seed ${j.seed}</span><span>${new Date(j.created * 1000).toLocaleString()}</span></div>
+      <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
+      ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
+      <div class="jactions">
+        <button class="pill small" data-act="reuse">加载设置</button>
+        <button class="pill small" data-act="copy">复制提示词</button>
+        ${jobDownload(j)}
+        ${j.status === "done" && j.mode === "image" ? `<button class="pill small blue" data-act="tovideo" title="把这张图当首帧，直接生成视频">🎬 变成视频</button>` : ""}
+        ${j.status === "done" ? `<button class="pill small mint" data-act="tolib">＋加入素材库</button>` : ""}
+        ${["queued", "running"].includes(j.status) ? `<button class="pill small" data-act="cancel">⏹ 停止</button>` : ""}
+        <button class="pill small" data-act="del" title="删除任务并同步删除对应的输出文件">删除</button>
+      </div></div></div>`;
+    const current = existing.get(j.id);
+    existing.delete(j.id);
+    if (current?.dataset.html === h) {
+      order.push(current);
+      continue;
+    }
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = h;
+    const card = wrapper.firstElementChild;
+    card.dataset.html = h;
+    if (current) current.replaceWith(card);
+    order.push(card);
+  }
+  existing.forEach(card => card.remove());
+  if (!order.length) {
+    if (!empty) list.innerHTML = `<div class="hint">还没有作品，写一段描述按下「生成视频」吧！</div>`;
+    return;
+  }
+  order.forEach((card, index) => {
+    const atPosition = list.children[index];
+    if (atPosition !== card) list.insertBefore(card, atPosition || null);
+  });
+}
+function schedulePoll(active) {
+  clearTimeout(schedulePoll.timer);
+  schedulePoll.timer = setTimeout(loadJobs, active ? 2000 : 20000);
+}
+
+function reuseJob(job) {
+  if (job.mode === "image") { state.imageSize = job.image_size || state.imageSize; setTop("image"); }
+  else { state.videoMode = job.mode || "ref"; setTop("video"); }
+  $("#prompt").value = job.prompt;
+  state.tray = (job.tray || []).filter(t => assetById(t.id));
+  state.first = job.first_id && assetById(job.first_id) ? job.first_id : null;
+  state.last = job.last_id && assetById(job.last_id) ? job.last_id : null;
+  state.aspect = job.aspect || state.aspect;
+  state.resolution = job.resolution || state.resolution;
+  state.intensity = job.intensity || state.intensity;
+  if (job.seconds != null) {
+    $("#seconds").value = job.seconds;
+    $("#secondsVal").textContent = $("#seconds").value;
+  }
+  $("#skill").value = job.skill || "";
+  $("#seed").value = job.seed;
+  syncSegs();
+  savePrefs();
+  renderTray(); renderSlots(); renderLibrary();
+  $("#rewriteText").value = job.final_prompt;
+  $("#rewriteBox").hidden = false;
+  state.rewriteSig = signature();
+  markStale();
+  toast("已加载这次的设置（含最终提示词）");
+}
+
+// 🖼 → 🎬: the picture becomes the first frame of an I2VA clip. The rewriter sees the picture, so the
+// picture's own description is enough to start from; the current video settings (seconds, intensity) apply.
+async function imageToVideo(job) {
+  toast("把这张图放进素材库，当首帧…");
+  const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
+  if (!assetById(item.id)) state.library.unshift(item);
+  state.videoMode = "frames";
+  setTop("video");
+  state.first = item.id; state.last = null; state.aspect = "auto";
+  syncSegs(); renderSlots();
+  savePrefs();
+  $("#prompt").value = "让这张图自然地动起来，延续画面里的情境：" + job.prompt.replace(MENTION_RE, "").trim();
+  renderHighlight();
+  // the rewrite switch is off in the picture tab (local provider); wait until it is restored for video,
+  // otherwise this clip goes out with the raw Chinese description and H3 reads it aloud / burns subtitles
+  await checkRewriter();
+  await doGenerate(loadJobs);
+}
+
+async function deleteJob(job) {
+  const index = state.jobs.indexOf(job);
+  const followingIds = new Set(state.jobs.slice(index + 1).map(item => item.id));
+  pendingDeletes.add(job.id);
+  state.jobs.splice(index, 1);
+  renderJobs();
+  try {
+    const res = await api("api/jobs/delete", { id: job.id });
+    // A poll started before the delete completed may still contain this job.
+    ++pollSequence;
+    schedulePoll(true);
+    if (res.failed_files?.length) toast(`记录已删除，部分文件删除失败：${res.failed_files.join("；")}`, true);
+    else toast(res.deleted_files > 0 ? "已删除任务及对应文件" : "已删除任务记录");
+  } catch (err) {
+    const next = state.jobs.findIndex(item => followingIds.has(item.id));
+    state.jobs.splice(next < 0 ? state.jobs.length : next, 0, job);
+    renderJobs();
+    throw err;
+  } finally {
+    pendingDeletes.delete(job.id);
+  }
+}
+
+export function bindJobs() {
+  $("#jobList").addEventListener("click", async e => {
+    const card = e.target.closest(".job");
+    const job = state.jobs.find(j => j.id === card?.dataset.id);
+    if (!job) return;
+    if (e.target.dataset.tab) { state.videoTab[job.id] = e.target.dataset.tab; renderJobs(); return; }
+    const act = e.target.dataset.act;
+    try {
+      if (act === "reuse") reuseJob(job);
+      if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt); toast("已复制"); }
+      if (act === "tolib") {
+        toast("加入素材库中…");
+        const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
+        state.library.unshift(item);
+        renderLibrary();
+        toast("已加入素材库，可以拿来延伸或当参考 🧵");
+      }
+      if (act === "tovideo") await imageToVideo(job);
+      if (act === "cancel") {
+        e.target.disabled = true;
+        try {
+          await api("api/jobs/cancel", { id: job.id });
+          toast("任务已取消");
+          await loadJobs();
+        } finally {
+          e.target.disabled = false;
+        }
+      }
+      if (act === "del") {
+        await deleteJob(job);
+      }
+    } catch (err) { toast(err.message, true); }
+  });
+}

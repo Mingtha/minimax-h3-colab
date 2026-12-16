@@ -158,7 +158,7 @@
 
 <!-- 设置 -->
 <dialog id="settings">
-  <form method="dialog" class="settings-form">
+  <form method="dialog" class="settings-form" novalidate>
     <div class="settings-head"><h2>⚙ 设置</h2><button value="cancel" class="pill small" title="关闭">✕</button></div>
     <div class="settings-body">
       <fieldset>
@@ -166,7 +166,8 @@
         <label>主模型（视频）<select id="cfgUnet"></select></label>
         <label>P-H3 生图底模<select id="cfgPh3Unet"><option value="">跟随视频主模型</option></select></label>
         <label>动态画质（稀疏注意力）<select id="cfgSparse"><option value="fast">仅快速模式启用（推荐，普通模式全注意力更清晰）</option><option value="off">始终关闭（最高画质，速度较慢）</option><option value="on">始终启用（最快速度）</option></select></label>
-        <div id="cfgModelSteps" class="hint" aria-live="polite"></div>
+        <div id="cfgModelSteps" class="hint"></div>
+        <button type="button" id="refreshModels" class="pill small">↻ 刷新模型列表</button>
         <div class="hint">自动读取 ComfyUI 已下载的扩散模型（支持 Sulphur-3、PRISM 等）；切换后新任务立即生效。</div>
       </fieldset>
       <fieldset>
@@ -226,6 +227,6 @@
 </dialog>
 
 <div id="toast" class="toast" hidden></div>
-<script src="static/app.js"></script>
+<script type="module" src="static/app.js"></script>
 </body>
 </html>

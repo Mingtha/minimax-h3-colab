@@ -328,12 +328,3 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
   .mention-menu { min-width: min(230px, 100%); max-width: 100%; overflow-wrap: anywhere; }
   .toast, .job .error, .run .error { overflow-wrap: anywhere; }
 }
-
-@media (max-width: 760px) {
-  .brand small { display: none; }
-  .layout { grid-template-columns: minmax(0, 1fr); padding-inline: 12px; }
-  .panel { padding: 12px; }
-  .modes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .mode { padding: 8px; }
-  .grid3, .providers { grid-template-columns: minmax(0, 1fr); }
-}
