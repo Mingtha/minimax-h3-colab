@@ -1958,7 +1958,8 @@ def agent_log(run_id, text):
         for r in runs:
             if r["id"] == run_id:
                 r.setdefault("log", []).append([round(time.time()), text])
-        save_json(AGENT_PATH, runs)
+                save_json(AGENT_PATH, runs)
+                break
 
 
 def agent_chat(cfg, system, parts):
@@ -2054,6 +2055,8 @@ def agent_plan(cfg, run, revise=None):
     errors = ["输出不是合法的 JSON"] if plan is None else check_contract(plan, labels, total)[1]
     rounds = 1
     if errors:  # one correction round with the exact problems, like T8's correction_messages
+        if run["id"] in AGENT_CANCEL:
+            raise RuntimeError("已停止")
         agent_log(run["id"], "契约检查没过，送回修正：" + "；".join(errors))
         fix = parts + [("text", "你上一版的输出：\n" + raw[:6000] + "\n\n有这些问题，只修正它们，输出完整 JSON：\n- "
                         + "\n- ".join(errors))]
@@ -2129,11 +2132,18 @@ def agent_worker(cfg, run_id, start=0, revise=None):
                 agent_log(run_id, f"修改：{revise} → 从第 {start + 1} 段开始重做")
             segs = (run.get("segments") or [])[:start] + [{"status": "waiting"} for _ in plan["segments"][start:]]
             run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status="generating", final=None)
+            if run is None:
+                return
             agent_log(run_id, f"规划完成（{meta['seconds']} 秒，{meta['rounds']} 轮）" +
                       (f"；仍有提醒：{'；'.join(meta['errors'])}" if meta["errors"] else ""))
         plan = run["plan"]
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
         for k in range(start, len(plan["segments"])):
+            if run_id in AGENT_CANCEL:
+                raise RuntimeError("已停止")
+            cur_run = next((r for r in agent_runs() if r["id"] == run_id), None)
+            if cur_run is None:
+                return
             seg = plan["segments"][k]
             tray = [{"id": aid, "use_audio": True, "extend": False} for aid in run["images"]]
             if prev_asset and run.get("chain", True):
@@ -2141,18 +2151,29 @@ def agent_worker(cfg, run_id, start=0, revise=None):
             req = {"mode": "ref", "prompt": segment_prompt(plan, k), "tray": tray, "seconds": seg["seconds"],
                    "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
                    "skill": run.get("skill", ""), "fast": True, "seed": None}
-            segs = agent_runs_get(run_id)["segments"]
+            segs = cur_run["segments"]
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
-            agent_update(run_id, segments=segs)
+            if agent_update(run_id, segments=segs) is None:
+                return
             req["final_prompt"] = rewrite(cfg, req)["prompt"]
+            if run_id in AGENT_CANCEL or next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+                return
             job = generate(cfg, req)
             segs[k].update(status="generating", job=job["id"])
-            agent_update(run_id, segments=segs)
+            if agent_update(run_id, segments=segs) is None:
+                try:
+                    cancel_job(cfg, job["id"])
+                except Exception:
+                    pass
+                return
             job = wait_job(cfg, job["id"], run_id)
+            if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+                return
             item = add_output_to_library(cfg, job["id"], run.get("folder"))
             prev_asset = item["id"]
             segs[k].update(status="done", asset=item["id"], video=job.get("full_video") or None)
-            agent_update(run_id, segments=segs)
+            if agent_update(run_id, segments=segs) is None:
+                return
         last = agent_runs_get(run_id)["segments"][-1]
         final_job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == last.get("job")), {})
         agent_update(run_id, status="done", final={"full_video": final_job.get("full_video"), "video": final_job.get("video")})
@@ -2197,6 +2218,24 @@ def agent_revise(cfg, b):
         raise ValueError("还没有规划可以改")
     threading.Thread(target=agent_worker, args=(cfg, run["id"]), kwargs={"revise": b["message"]}, daemon=True).start()
     return agent_update(run["id"], status="planning")
+
+
+def agent_delete(cfg, run_id):
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r["id"] == run_id), None)
+        if run is not None:
+            if run.get("status") in ("queued", "planning", "generating"):
+                AGENT_CANCEL.add(run_id)
+            save_json(AGENT_PATH, [r for r in runs if r["id"] != run_id])
+    if run is not None:
+        for seg in run.get("segments") or []:
+            if seg.get("job") and seg.get("status") != "done":
+                try:
+                    cancel_job(cfg, seg["job"])
+                except Exception:
+                    pass
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -2411,6 +2450,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/agent/stop":
                 AGENT_CANCEL.add(self.body_json()["id"])
                 return self.send_json({"ok": True})
+            if url.path == "/api/agent/delete":
+                return self.send_json(agent_delete(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/cancel":
                 return self.send_json(cancel_job(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/delete":

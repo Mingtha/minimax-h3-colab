@@ -299,7 +299,9 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
 /* 🤖 短片 Agent */
 .agent-panel { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }
 .run { border: 3px solid var(--ink); border-radius: 18px; padding: 12px 14px; background: #fff; box-shadow: var(--pop); }
-.run h3 { margin: 0 0 4px; font-size: 17px; font-weight: 900; }
+.run-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
+.run h3 { margin: 0; font-size: 17px; font-weight: 900; min-width: 0; overflow-wrap: anywhere; }
+.run-head button { flex-shrink: 0; }
 .run .logline { color: var(--muted); font-weight: 700; margin-bottom: 8px; }
 .run .rmeta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; font-weight: 800; margin-bottom: 8px; }
 .run .rmeta span { border: 2px solid var(--ink); border-radius: 999px; padding: 1px 8px; }

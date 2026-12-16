@@ -633,7 +633,8 @@ function runCard(r) {
   }).join("");
   const fin = r.final?.full_video ? `outputs/${r.final.full_video}` : r.final?.video ? viewUrl(r.final.video) : "";
   return `<div class="run" data-id="${r.id}">
-    <h3>${esc(plan.title || r.instruction.slice(0, 30))}</h3>
+    <div class="run-head"><h3>${esc(plan.title || r.instruction.slice(0, 30))}</h3>
+      <button class="pill small" data-ract="del" title="删除此短片剧本记录">删除</button></div>
     ${plan.logline ? `<div class="logline">${esc(plan.logline)}</div>` : ""}
     <div class="rmeta"><span>${RUN_STATUS[r.status] || r.status}</span><span>${r.total} 秒</span><span>${r.aspect} ${r.resolution}</span>
       <span>${r.planner === "gemini" ? "💎 Gemini" : "🧠 本地 MoE"}</span>
@@ -646,17 +647,19 @@ function runCard(r) {
     <div class="rlog">${(r.log || []).slice(-4).map(l => esc(l[1])).join("<br>")}</div></div>`;
 }
 
-async function loadRuns() {
+async function loadRuns(force = false) {
   clearTimeout(loadRuns.t);
+  const seq = (loadRuns.seq = (loadRuns.seq || 0) + 1);
   if (state.top !== "agent") return;
   let runs = [];
   try { runs = await api("api/agent/runs"); } catch (e) { return; }
+  if (seq !== loadRuns.seq || state.top !== "agent") return;
   const panel = $("#agentPanel");
   const html = runs.slice(0, 5).map(runCard).join("") || `<div class="hint">还没有短片。放几张参考图、写一句话，按「🤖 开始做短片」。</div>`;
   // keep a typed revision and a playing video intact: only redraw when something changed
   const el = document.activeElement;
-  const typing = panel.contains(el) && el.tagName === "INPUT" && el.value;
-  const playing = [...panel.querySelectorAll("video")].some(v => !v.paused);
+  const typing = !force && panel.contains(el) && el.tagName === "INPUT" && el.value;
+  const playing = !force && [...panel.querySelectorAll("video")].some(v => !v.paused);
   if (panel.dataset.html !== html && !typing && !playing) { panel.innerHTML = html; panel.dataset.html = html; }
   const active = runs.some(r => ["queued", "planning", "generating"].includes(r.status));
   loadRuns.t = setTimeout(loadRuns, active ? 3000 : 15000);
@@ -1009,17 +1012,29 @@ function bind() {
   $("#btnGenerate").addEventListener("click", doGenerate);
   $("#btnAgent").addEventListener("click", () => startAgent().catch(e => toast(e.message, true)));
   $("#agentSeconds").addEventListener("input", e => ($("#agentSecondsVal").textContent = e.target.value));
-  $("#agentPanel").addEventListener("click", e => {
+  $("#agentPanel").addEventListener("click", async e => {
     const run = e.target.closest(".run")?.dataset.id;
     const act = e.target.dataset.ract;
     if (!run || !act) return;
     if (act === "revise") {
       const input = e.target.closest(".run").querySelector(".revise input");
       if (!input.value.trim()) return toast("写一句想怎么改", true);
-      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; toast("收到，重新规划中…"); loadRuns(); })
+      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; toast("收到，重新规划中…"); loadRuns(true); })
         .catch(err => toast(err.message, true));
     }
     if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("会在这一段做完后停下")).catch(err => toast(err.message, true));
+    if (act === "del") {
+      e.target.disabled = true;
+      try {
+        await api("api/agent/delete", { id: run });
+        toast("已删除短片剧本");
+        await loadRuns(true);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        e.target.disabled = false;
+      }
+    }
   });
 
   $("#jobList").addEventListener("click", async e => {
