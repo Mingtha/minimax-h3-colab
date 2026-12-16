@@ -96,7 +96,14 @@ DEFAULT_CONFIG = {
     },
     "intensity_multipliers": {"low": 0.6, "mid": 1.0, "high": 1.3},
     # extension (H3 Motion Context): frames of the source tail pinned into the new clip
-    "extend": {"context_length": "22", "audio_context_length": 24, "tail_seconds": 3.0},
+    "extend": {
+        "context_length": "22",
+        "audio_context_length": 24,
+        "tail_seconds": 3.0,
+        "hold": "pinned",
+        "geiru_drop": False,
+        "sound_release": 12,
+    },
     # Colab: unload the 9B rewriter right after it answers, so it never sits in RAM next to the H3 models
     "free_after_rewrite": False,
     # 🤖 短片 Agent: the planner that turns refs + one instruction into a segment contract.
@@ -1325,6 +1332,9 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
         wf["mc"] = {"class_type": "MiniMaxH3MotionContext", "inputs": {
             "conditioning": [N_BRIDGE, 0], "vae": [N_VAE, 0], "latent": [N_COND, 1],
             "context_length": str(ext["context_length"]), "audio_context_length": int(ext["audio_context_length"]),
+            "hold": str(ext.get("hold", "pinned")),
+            "geiru_drop": bool(ext.get("geiru_drop", False)),
+            "sound_release": int(ext.get("sound_release", 12)),
             "context_frames": ["ec", 0], "audio_vae": [N_AVAE, 0], "context_audio": ["ec", 1]}}
         wf[N_SAMPLER]["inputs"]["positive"] = ["mc", 0]
         wf["mt"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
