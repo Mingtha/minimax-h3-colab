@@ -8,6 +8,9 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
+NOTEBOOK_VERSION = "v2026.12.17-1"
+NOTEBOOK_RELEASE_NOTE = "A100 自动加速（--highvram / SageAttention / --fast）、后台异步改写队列、失败任务一键重试"
+
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
 UI_WORKFLOW = (ROOT / "workflows/H3_digital_human.json").read_text(encoding="utf-8")
@@ -270,7 +273,8 @@ MODEL_TABLE = """<details><summary>展开查看支持模型与体积对照</summ
 
 
 def intro(title: str, banner_name: str, rows: str, extra: str = "") -> dict:
-    return md(f"![{title}]({banner(banner_name)})\n\n{rows}\n\n{extra}\n\n{MODEL_TABLE}")
+    version_bar = f"> **当前版本**：`{NOTEBOOK_VERSION}` · {NOTEBOOK_RELEASE_NOTE}"
+    return md(f"{version_bar}\n\n![{title}]({banner(banner_name)})\n\n{rows}\n\n{extra}\n\n{MODEL_TABLE}")
 
 
 ENV_TEMPLATE = r'''import importlib.util, os, shutil, subprocess, sys, tempfile, time
@@ -1335,6 +1339,7 @@ toybox = _h3_popen([sys.executable, 'server.py'], cwd=APP, env=env, log_path='/c
 wait_http('http://127.0.0.1:8190/api/config', 'H3 Toybox', '/content/toybox.log', proc=toybox, tries=30)
 rewriter_enabled = rewriter_installed and (cfg.get('rewriter') or {}).get('provider', 'local') == 'local'
 _h3_render('启动就绪台', _h3_grid([
+    ('笔记版本', ''' + repr(NOTEBOOK_VERSION) + r'''),
     ('当前主模型', active), ('默认步数', f'{fast} 步（快速）/ {normal} 步'),
     ('P-H3 生图', '已启用' if image_installed else '未安装'),
     ('9B 本地改写', '已启用' if rewriter_enabled else '未启用'), ('数据保存目录', DATA),
