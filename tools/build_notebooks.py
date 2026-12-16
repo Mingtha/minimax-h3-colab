@@ -152,6 +152,100 @@ FALLBACK_SERVICE = "if 'wait_http' not in globals():\n" + ''.join(
     '    ' + line if line.strip() else line for line in SERVICE_HELPERS.splitlines(keepends=True)
 )
 
+COMFY_ACCELERATION = r'''
+import re
+import sys
+
+def _h3_hw_profile():
+    gpu_name, vram_gib, ram_gib = '', 0.0, 0.0
+    try:
+        output = subprocess.check_output(
+            ['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+        name, memory_mib = output.partition('\n')[0].rsplit(',', 1)
+        gpu_name, vram_gib = name.strip(), int(memory_mib) / 1024
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        pass
+    try:
+        with Path('/proc/meminfo').open(encoding='utf-8') as meminfo:
+            for line in meminfo:
+                if line.startswith('MemTotal:'):
+                    ram_gib = int(line.split()[1]) / 2**20
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    capability = globals().get('CAPABILITY')
+    try:
+        import torch
+        if not gpu_name:
+            gpu_name = torch.cuda.get_device_name(0)
+        if capability is None:
+            capability = torch.cuda.get_device_capability(0)
+        # CUDA 可见设备可能受 MIG 或 CUDA_VISIBLE_DEVICES 限制。
+        cuda_vram = torch.cuda.get_device_properties(0).total_memory / 2**30
+        vram_gib = min(vram_gib, cuda_vram) if vram_gib > 0 else cuda_vram
+    except Exception:
+        pass
+    # A100 40GB 在驱动预留显存后可能报告 40536 MiB，仍按标称容量选择模型常驻档。
+    if 'A100' in gpu_name and '40GB' in gpu_name and 39.5 <= vram_gib < 40:
+        vram_gib = 40.0
+    return {'gpu_name': gpu_name, 'vram_gib': vram_gib, 'ram_gib': ram_gib,
+            'cc_major': capability[0] if capability else 0}
+
+def _h3_comfy_flags(comfy_dir, hw):
+    base_flags = ['--listen', '127.0.0.1', '--port', '8188']
+    accel_flags, labels = [], []
+    if hw['vram_gib'] >= 64:
+        base_flags.append('--highvram')
+        labels.append('--highvram')
+    cache = ['32', '64'] if hw['ram_gib'] >= 100 else ['10', '16']
+    base_flags.extend(['--cache-ram', *cache])
+    if cache == ['32', '64']:
+        labels.append('--cache-ram 32 64')
+    if hw['cc_major'] >= 8:
+        try:
+            cli_args = (comfy_dir / 'comfy/cli_args.py').read_text(errors='ignore')
+        except OSError:
+            cli_args = ''
+        if re.search(r'--fast(?![\w-])', cli_args):
+            accel_flags.append('--fast')
+            labels.append('--fast')
+        if '--use-sage-attention' in cli_args:
+            try:
+                import sageattention
+                if hasattr(sageattention, 'sageattn'):
+                    accel_flags.append('--use-sage-attention')
+                    labels.append('SageAttention')
+            except Exception:
+                pass
+    return base_flags, accel_flags, labels
+
+def _h3_start_comfy(comfy_dir, extra_args, hw):
+    base_flags, accel_flags, labels = _h3_comfy_flags(comfy_dir, hw)
+    log = '/content/comfyui.log'
+
+    def start(flags):
+        proc = _h3_popen(
+            [sys.executable, 'main.py', *base_flags, *flags, *extra_args],
+            cwd=comfy_dir, log_path=log,
+        )
+        try:
+            wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', log, proc=proc)
+        except BaseException:
+            _h3_stop(proc)
+            raise
+        return proc
+
+    try:
+        return start(accel_flags), labels
+    except Exception as exc:
+        if not accel_flags:
+            raise
+        print(f'ComfyUI 加速启动失败，使用基础参数重试：{exc}')
+    return start([]), labels[:-len(accel_flags)]
+'''
+
 MODEL_FORM = """MODEL_PRESET = %s  #@param %s
 MODEL_PRESETS = %s
 MODEL_INFO = MODEL_PRESETS[MODEL_PRESET]
@@ -179,7 +273,7 @@ def intro(title: str, banner_name: str, rows: str, extra: str = "") -> dict:
     return md(f"![{title}]({banner(banner_name)})\n\n{rows}\n\n{extra}\n\n{MODEL_TABLE}")
 
 
-ENV_TEMPLATE = r'''import os, shutil, subprocess, sys, tempfile, time
+ENV_TEMPLATE = r'''import importlib.util, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 ''' + COMMON_UI + SERVICE_HELPERS + r'''
@@ -296,6 +390,16 @@ if not cuda_version.startswith('13'):
     raise RuntimeError('ComfyUI 需要 CUDA 13 版 PyTorch')
 if REUSE_ENV:
     _h3_installed_env = env_key
+if CAPABILITY[0] >= 8:
+    try:
+        if importlib.util.find_spec('sageattention') is None:
+            sage_args = ['install', '-q', '--no-deps', 'sageattention==1.0.6']
+            uv_bin = shutil.which('uv')
+            sage_cmd = ([uv_bin, 'pip', *sage_args, '--python', sys.executable]
+                        if uv_bin else [sys.executable, '-m', 'pip', *sage_args])
+            subprocess.run(sage_cmd, check=True, capture_output=True)
+    except Exception as exc:
+        print(f'SageAttention 安装失败，继续部署（{type(exc).__name__}）')
 _h3_render('环境就绪', _h3_grid([
     ('显卡与算力', f'{GPU_NAME} / {CAPABILITY[0]}.{CAPABILITY[1]}'),
     ('显存与驱动', f'{torch.cuda.get_device_properties(0).total_memory / 2**30:.1f} GiB / {DRIVER}'),
@@ -767,7 +871,6 @@ def download_cell(kind: str) -> str:
     return result
 
 COMFY_LAUNCH = r'''
-import sys
 COMFY = Path('/content/ComfyUI')
 if not (COMFY / 'main.py').is_file():
     _h3_render('尚未安装 ComfyUI', '请先运行 ① 检查环境与安装依赖（已下载的模型会被保留），再运行 ② 启动服务。', 'red')
@@ -779,19 +882,18 @@ if not cfg.exists():
     cfg.write_text('[default]\nsecurity_level = normal-\n', encoding='utf-8')
 '''
 COMFY_PROCESS = r'''
-server = _h3_popen([
-    sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
-    '--cache-ram', '10', '16',
+server, accel_labels = _h3_start_comfy(COMFY, [
     '--enable-cors-header', '--enable-manager', '--enable-compress-response-body',
-], cwd=COMFY, log_path='/content/comfyui.log')
-wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log', proc=server)
-_h3_render('ComfyUI 已启动', _h3_grid([('本地端口', 8188)]))
+], _h3_hw_profile())
+_h3_render('ComfyUI 已启动', _h3_grid([
+    ('本地端口', 8188), ('硬件加速', ' / '.join(accel_labels) or '标准模式'),
+]))
 '''
 
 
 def comfy_launch(digital: bool) -> str:
     result = '#@title ② 启动 ComfyUI' + (' 与数字人工作流' if digital else '') + '\n'
-    result += FALLBACK_UI + FALLBACK_SERVICE + COMFY_LAUNCH
+    result += FALLBACK_UI + FALLBACK_SERVICE + COMFY_ACCELERATION + COMFY_LAUNCH
     if digital:
         result += '\nUI_WORKFLOW = ' + repr(UI_WORKFLOW) + r'''
 wf_dir = COMFY / 'user/default/workflows'
@@ -1177,10 +1279,11 @@ for old in old_dirs:
                     copy.replace(target)
                 file.unlink()
 
-server = _h3_popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
-                    '--cache-ram', '10', '16',
-                    '--output-directory', str(output_root)], cwd=COMFY, log_path='/content/comfyui.log')
-wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log', proc=server)
+hw = _h3_hw_profile()
+server, accel_labels = _h3_start_comfy(COMFY, ['--output-directory', str(output_root)], hw)
+large_vram = hw['vram_gib'] >= 40
+if large_vram:
+    accel_labels.append('模型常驻')
 
 (COMFY / 'input').mkdir(exist_ok=True)
 cfg_path = DATA / 'config.json'
@@ -1188,7 +1291,8 @@ cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() els
 cfg.update({
     'comfy_url': 'http://127.0.0.1:8188', 'comfy_input_dir': str(COMFY / 'input'),
     'comfy_output_dir': str(output_root),
-    'skills_dir': '/content/t8-enhancer/directional_skills', 'free_after_rewrite': True,
+    'skills_dir': '/content/t8-enhancer/directional_skills',
+    'free_after_rewrite': not large_vram, 'keep_upscaler_loaded': large_vram,
 })
 cfg.pop('guides', None)
 models = COMFY / 'models'
@@ -1222,12 +1326,11 @@ with tempfile.TemporaryDirectory(dir=DATA, prefix='.config-') as staging:
     staged_config.replace(cfg_path)
 secrets = DATA / 'secrets.json' if SAVE_API_KEYS else Path('/content/h3toybox_secrets.json')
 env = dict(os.environ, H3TOYBOX_PORT='8190', H3TOYBOX_DATA=str(DATA), H3TOYBOX_SECRETS=str(secrets))
-gpu = globals().get('GPU_NAME', '')
-if not gpu:
-    gpu = subprocess.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'],
-                         capture_output=True, text=True).stdout
-if 'L4' in gpu:
+gpu = hw['gpu_name'].upper()
+if re.search(r'\bL4\b', gpu):
     env['H3TOYBOX_GPU_PROFILE'] = 'l4'
+elif 'A100' in gpu or 'H100' in gpu or hw['vram_gib'] >= 64:
+    env['H3TOYBOX_GPU_PROFILE'] = 'a100'
 toybox = _h3_popen([sys.executable, 'server.py'], cwd=APP, env=env, log_path='/content/toybox.log')
 wait_http('http://127.0.0.1:8190/api/config', 'H3 Toybox', '/content/toybox.log', proc=toybox, tries=30)
 rewriter_enabled = rewriter_installed and (cfg.get('rewriter') or {}).get('provider', 'local') == 'local'
@@ -1235,6 +1338,7 @@ _h3_render('启动就绪台', _h3_grid([
     ('当前主模型', active), ('默认步数', f'{fast} 步（快速）/ {normal} 步'),
     ('P-H3 生图', '已启用' if image_installed else '未安装'),
     ('9B 本地改写', '已启用' if rewriter_enabled else '未启用'), ('数据保存目录', DATA),
+    ('硬件加速', ' / '.join(accel_labels) or '标准模式'),
 ]))
 from google.colab import output
 output.serve_kernel_port_as_window(8190, anchor_text='打开 H3 Toybox')
@@ -1256,7 +1360,8 @@ SAVE_TO_DRIVE = True  #@param {type:"boolean"}
 #@markdown 勾选后密钥随数据目录保存（默认开启）。
 SAVE_API_KEYS = True  #@param {type:"boolean"}
 ''' + DOWNLOAD_STORAGE + '\n' + env_cell('toybox')
-            + DOWNLOAD_HELPERS + BASE_ASSETS + TOY_EXTRA + DOWNLOAD_MODELS + toy_launch())
+            + DOWNLOAD_HELPERS + BASE_ASSETS + TOY_EXTRA + DOWNLOAD_MODELS
+            + COMFY_ACCELERATION + toy_launch())
 
 
 def toy_reopen() -> str:

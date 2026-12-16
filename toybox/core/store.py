@@ -60,6 +60,8 @@ DEFAULT_CONFIG = {
     "steps": {"normal": [12, 6], "fast": [8, 4]},
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     "sparse_attention": "fast",
+    "keep_upscaler_loaded": False,
+    "torch_compile": False,
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
     "loras": {
@@ -118,13 +120,15 @@ AGENT_PATH = DATA / "agent_runs.json"
 
 
 REF_WORK = 1664 * 928 * 124
-DEFAULT_STATS = (
-    {"pre": 22.0, "low_step": 14.0, "high_step": 32.0, "transition": 4.0, "post": 28.0,
-     "rewrite": 25.0, "runs": 0}
-    if os.environ.get("H3TOYBOX_GPU_PROFILE", "").lower() == "l4"
-    else
+DEFAULT_STATS = {
+    "l4": {"pre": 22.0, "low_step": 14.0, "high_step": 32.0, "transition": 4.0, "post": 28.0,
+           "rewrite": 25.0, "runs": 0},
+    "a100": {"pre": 8.0, "low_step": 4.5, "high_step": 11.5, "transition": 2.0, "post": 16.0,
+             "rewrite": 18.0, "runs": 0},
+}.get(
+    os.environ.get("H3TOYBOX_GPU_PROFILE", "").lower(),
     {"pre": 12.0, "low_step": 3.4, "high_step": 8.9, "transition": 1.6, "post": 16.0,
-     "rewrite": 25.0, "runs": 0}
+     "rewrite": 25.0, "runs": 0},
 )
 
 
