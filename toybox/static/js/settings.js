@@ -135,7 +135,6 @@ function openSettings(provider) {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
-  $("#cfgTorchCompile").checked = Boolean(c.torch_compile);
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
   $("#cfgMtp").value = rw.mtp;
@@ -195,7 +194,6 @@ async function saveSettings() {
   c.unet = $("#cfgUnet").value || c.unet;
   c.image.ph3.unet = $("#cfgPh3Unet").value;
   c.sparse_attention = $("#cfgSparse").value;
-  c.torch_compile = $("#cfgTorchCompile").checked;
   c.agent.max_seconds = $("#cfgAgentMax").value;
   const provider = $("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {

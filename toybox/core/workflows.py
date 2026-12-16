@@ -21,7 +21,6 @@ N_DECODE, N_ADECODE = "253", "254"
 N_REF2VA_LORA = "53"
 N_TURBO_LORA = "404"
 N_SPARSE_ATTN = "332"
-N_COMPILE = "h3_compile"
 PREVIEW_ONLY = ("401", "329", "364", "51", "252")  # ChunkFeedForward + preview override + VHS + sample inputs
 N_IMG_ENC, N_IMG_SAVE = "ienc", "isave"  # node ids of the 🖼 图片 graph
 
@@ -353,15 +352,6 @@ def apply_workflow_modifiers(wf, cfg, unet_name, task, req):
         bypass(wf, N_SPARSE_ATTN)
     if N_SAMPLER in wf:
         wf[N_SAMPLER]["inputs"]["upscaler_unload"] = not bool(cfg.get("keep_upscaler_loaded", False))
-    if cfg.get("torch_compile") and N_SAMPLER in wf and N_SCHED in wf:
-        model_ref = wf[N_SAMPLER]["inputs"]["model"]
-        wf[N_COMPILE] = {
-            "class_type": "TorchCompileModel",
-            "inputs": {"model": model_ref, "backend": "inductor"},
-        }
-        wf[N_SAMPLER]["inputs"]["model"] = [N_COMPILE, 0]
-        if wf[N_SCHED]["inputs"].get("model") == model_ref:
-            wf[N_SCHED]["inputs"]["model"] = [N_COMPILE, 0]
 
 
 def image_dims(aspect, size_key, refs):

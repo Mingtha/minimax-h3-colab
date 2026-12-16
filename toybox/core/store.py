@@ -61,7 +61,6 @@ DEFAULT_CONFIG = {
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     "sparse_attention": "fast",
     "keep_upscaler_loaded": False,
-    "torch_compile": False,
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
     "loras": {
@@ -247,6 +246,7 @@ def load_config():
     with _CONFIG_LOCK:
         saved = load_json(CONFIG_PATH, {})
         saved.pop("guide_path", None)  # H3 Studio's single-guide key
+        saved.pop("torch_compile", None)  # removed: incompatible with comfy_kitchen CUDA backend
         cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
         _normalize_agent_max(cfg)
         if cfg.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
@@ -286,6 +286,7 @@ def save_config(new):
             if key:
                 secrets[b] = key
         stored = deep_merge(load_json(CONFIG_PATH, {}), new)
+        stored.pop("torch_compile", None)
         _normalize_agent_max(stored)
         if stored.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
             stored["sparse_attention"] = "fast"
