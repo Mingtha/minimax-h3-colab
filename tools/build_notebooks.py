@@ -829,6 +829,7 @@ if not cfg.exists():
 COMFY_PROCESS = r'''
 server = _h3_popen([
     sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+    '--cache-ram', '10', '16',
     '--enable-cors-header', '--enable-manager', '--enable-compress-response-body',
 ], cwd=COMFY, log_path='/content/comfyui.log')
 wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log', proc=server)
@@ -1231,6 +1232,7 @@ for old in old_dirs:
                 file.unlink()
 
 server = _h3_popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+                    '--cache-ram', '10', '16',
                     '--output-directory', str(output_root)], cwd=COMFY, log_path='/content/comfyui.log')
 wait_http('http://127.0.0.1:8188/system_stats', 'ComfyUI', '/content/comfyui.log', proc=server)
 
@@ -1293,6 +1295,19 @@ output.serve_kernel_port_as_window(8190, anchor_text='打开 H3 Toybox')
 ''')
 
 
+def toy_reopen() -> str:
+    return ('#@title ③-a 重新打开 H3 Toybox 窗口（不重启服务）\n'
+            '#@markdown Colab 代理报 404 时点此格重新打开链接，不会中断正在运行的任务。\n'
+            + FALLBACK_UI + FALLBACK_SERVICE + r'''
+if not _h3_online('http://127.0.0.1:8190/api/config'):
+    _h3_render('H3 Toybox 尚未启动', '端口 8190 不可达，请先运行 ③ 启动服务。', 'red')
+    raise RuntimeError('H3 Toybox 端口 8190 不可达')
+_h3_render('服务运行中', _h3_grid([('服务', 'H3 Toybox'), ('本地端口', 8190), ('状态', '未重启，正在运行的任务不受影响')]))
+from google.colab import output
+output.serve_kernel_port_as_window(8190, anchor_text='重新打开 H3 Toybox')
+''')
+
+
 COMFY_STEPS = '''| 步骤 | 操作 |
 |---|---|
 | ① | 检查 L4 GPU 与驱动，安装 ComfyUI 和节点 |
@@ -1315,7 +1330,8 @@ def build_notebooks() -> dict[str, list[dict]]:
 | ① | 检查 L4 GPU 与驱动，并行拉取六个仓库并安装依赖 |
 | ② | 下载选定模型，可选 9B 本地改写与 P-H3 生图 |
 | ③ | 启动后台服务并打开 Toybox，作品默认保存到云端硬盘 |
-| ③-b | Colab 代理无法打开时启用备用隧道 |''',
+| ③-a | Colab 代理报 404 时无损重新打开窗口（不重启服务、不打断任务） |
+| ③-b | Colab 代理无法打开时启用 Cloudflare 备用隧道 |''',
         TOKEN_HINT + ' 网页可使用参考生成、首尾帧、视频延伸和短片 Agent。')
     comfy_tunnel = cloudflare(8188, '/system_stats', 'ComfyUI', '②')
     basic = [basic_intro, code(env_cell('basic')), code(comfy_launch(False)), code(comfy_interface(False)),
@@ -1324,7 +1340,7 @@ def build_notebooks() -> dict[str, list[dict]]:
                code(comfy_tunnel), code(download_cell('digital')), code(DIGITAL_UPLOAD), code(DIGITAL_PROMPT),
                code(DIGITAL_GENERATE), code(diagnostic_cell(False))]
     toy = [toy_intro, code(env_cell('toybox')), code(download_cell('toybox')), code(toy_launch()),
-           code(cloudflare(8190, '/api/config', 'H3 Toybox', '③')), code(diagnostic_cell(True))]
+           code(toy_reopen()), code(cloudflare(8190, '/api/config', 'H3 Toybox', '③')), code(diagnostic_cell(True))]
     return {'H3_Basic_ComfyUI.ipynb': basic, 'H3_Digital_Human.ipynb': digital, 'H3_Toybox.ipynb': toy}
 
 

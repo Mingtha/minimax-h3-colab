@@ -332,6 +332,32 @@ def comfy(cfg, path, payload=None, timeout=60, *, expect_json=True):
         return None
 
 
+_MEMORY_LOCK = threading.Lock()
+_LAST_COMFY_KIND = None
+
+
+def free_comfy_memory(cfg, *, unload_models=False):
+    try:
+        comfy(cfg, "/free", {"unload_models": unload_models, "free_memory": True}, timeout=10, expect_json=False)
+    except Exception:
+        pass
+
+
+def prepare_comfy_mode(cfg, kind):
+    global _LAST_COMFY_KIND
+    with _MEMORY_LOCK:
+        prev = _LAST_COMFY_KIND
+        _LAST_COMFY_KIND = kind
+    if not cfg.get("free_after_rewrite") or not prev or prev == kind:
+        return
+    try:
+        q = comfy(cfg, "/queue", timeout=5)
+        if not q.get("queue_running") and not q.get("queue_pending"):
+            free_comfy_memory(cfg, unload_models=True)
+    except Exception:
+        pass
+
+
 def queue_prompt(cfg, wf):
     try:
         return comfy(cfg, "/prompt", {"prompt": wf, "client_id": MONITOR.client_id})["prompt_id"]
@@ -1079,10 +1105,10 @@ def rewrite_local(cfg, system, parts, job_id):
         for name in names:
             (inp / name).unlink(missing_ok=True)
     if cfg.get("free_after_rewrite"):
-        try:
-            comfy(cfg, "/free", {"unload_models": True, "free_memory": True})
-        except Exception:
-            pass
+        with _MEMORY_LOCK:
+            global _LAST_COMFY_KIND
+            _LAST_COMFY_KIND = None
+        free_comfy_memory(cfg, unload_models=True)
     return "".join(entry["outputs"].get("3", {}).get("text", [])).strip()
 
 
@@ -1411,6 +1437,7 @@ def generate(cfg, req):
                 tail=cfg["extend"]["tail_seconds"])
         src_job = {"tail_name": tail}
     wf, seed = build_generate(cfg, final_text, chosen, task, req, size, src_job)
+    prepare_comfy_mode(cfg, "video")
     prompt_id = queue_prompt(cfg, wf)
     job = {"id": prompt_id, "created": time.time(), "status": "queued", "mode": mode, "task": task,
            "prompt": req["prompt"], "final_prompt": final_text, "seed": seed, "aspect": req["aspect"],
@@ -1578,7 +1605,9 @@ def generate_image(cfg, req):
     w, h = image_dims(req.get("aspect", "auto"), req.get("image_size", "1.3K"), refs)
     seed = req.get("seed")
     seed = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
-    prompt_id = queue_prompt(cfg, image_graph(cfg, final_text, w, h, refs, seed))
+    wf = image_graph(cfg, final_text, w, h, refs, seed)
+    prepare_comfy_mode(cfg, "image")
+    prompt_id = queue_prompt(cfg, wf)
     job = {"id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
            "task": "Edit" if refs else "T2I", "prompt": req["prompt"], "final_prompt": final_text, "seed": seed,
            "aspect": req.get("aspect", "auto"), "image_size": req.get("image_size", "1.3K"), "width": w, "height": h,
@@ -1845,11 +1874,14 @@ def _refresh_jobs(cfg):
                 job.update(status="error", error="任务已从 ComfyUI 队列消失（可能因服务重启）", finished=time.time())
                 job.pop("progress", None)
                 clean_extend_tail(cfg, job)
+        completed_any = any(j["status"] not in ("queued", "running") for j in pending)
         with lock:
             stored = {j["id"]: j for j in load_json(JOBS_PATH, [])}
             stored.update({j["id"]: j for j in pending if j["id"] in stored})
             jobs = sorted(stored.values(), key=lambda j: -float(j.get("created", 0)))
             save_json(JOBS_PATH, jobs)
+        if completed_any and cfg.get("free_after_rewrite") and not running and not queued:
+            free_comfy_memory(cfg, unload_models=False)
         for job in joining:
             if job["id"] in stored:
                 threading.Thread(target=join_worker, args=(cfg, job), daemon=True).start()
