@@ -4,7 +4,7 @@ import { setTop, renderTray, renderSlots, renderHighlight, markStale, signature,
 
 import { renderLibrary } from "./library.js";
 
-import { checkRewriter } from "./settings.js";
+import { checkRewriter, updateFastHint } from "./settings.js";
 
 const STATUS = { rewriting: "改写中", queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败", cancelled: "已取消" };
 const STAGE = {
@@ -33,26 +33,60 @@ function jobDownload(j) {
   return media ? `<a class="pill small" href="${esc(media.url)}" download="${esc(media.name)}">⬇ 下载</a>` : "";
 }
 
+const videoPreloadObserver = typeof IntersectionObserver === "function"
+  ? new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.preload = "metadata";
+      videoPreloadObserver.unobserve(entry.target);
+    }
+  }, { rootMargin: "300px 0px" })
+  : null;
+
+function fmtElapsed(sec) {
+  if (typeof sec !== "number" || !Number.isFinite(sec) || sec < 0) return "";
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return s === 60 ? `${m + 1}分0秒` : `${m}分${s}秒`;
+}
+
+function progressInfo(j) {
+  const p = j.progress || { stage: "queued", percent: 0 };
+  const color = p.stage === "high" || j.status === "rewriting" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
+  const label = STAGE[p.stage] || "生成中";
+  const eta = `${p.percent}% · ${fmtEta(p.eta)}${p.live === false ? "（进度监看未连接，时间是估的）" : ""}`;
+  return { percent: p.percent, color, label, eta };
+}
+
 function jobMedia(j) {
   if (j.mode === "image" && j.status === "done" && j.image) {
-    return `<div class="media"><a href="${viewUrl(j.image)}" target="_blank"><img class="result" src="${viewUrl(j.image)}" alt=""></a></div>`;
+    return `<div class="media"><a href="${viewUrl(j.image)}" target="_blank"><img class="result" loading="lazy" src="${viewUrl(j.image)}" alt=""></a></div>`;
   }
   if (j.status === "done" && (j.video || j.full_video)) {
     const tabs = jobVideos(j);
     const cur = currentVideo(j, tabs);
-    return `<div class="media"><video controls preload="metadata" src="${cur.url}"></video></div>` +
+    return `<div class="media"><video controls preload="none" src="${cur.url}"></video></div>` +
       (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button data-tab="${t.tab}" class="${t.tab === cur.tab ? "active" : ""}">${t.label}</button>`).join("")}</div>` : "");
   }
   if (j.status === "error") {
     return `<div class="stage err"><img src="static/img/oops.png" alt=""><div class="slabel">哎呀，这次没做出来</div></div>`;
   }
   if (j.status === "cancelled" || j.status === "done") return "";
-  const p = j.progress || { stage: "queued", percent: 0 };
-  const color = p.stage === "high" || j.status === "rewriting" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
   return `<div class="stage run"><img src="static/img/mascot.png" alt="">
-    <div class="slabel">${STAGE[p.stage] || "生成中"}</div>
-    <div class="bar ${color}"><i style="width:${p.percent}%"></i></div>
-    <div class="eta">${p.percent}% · ${fmtEta(p.eta)}${p.live === false ? "（进度监看未连接，时间是估的）" : ""}</div></div>`;
+    <div class="slabel"></div>
+    <div class="bar"><i style="width:0%"></i></div>
+    <div class="eta"></div></div>`;
+}
+
+function updateCardProgress(card, j) {
+  const stage = $(".stage.run", card);
+  if (!stage) return;
+  const info = progressInfo(j);
+  $(".slabel", stage).textContent = info.label;
+  const bar = $(".bar", stage);
+  bar.className = `bar${info.color ? " " + info.color : ""}`;
+  bar.firstElementChild.style.width = `${info.percent}%`;
+  $(".eta", stage).textContent = info.eta;
 }
 
 const pendingDeletes = new Set();
@@ -107,9 +141,14 @@ function renderJobs() {
   const empty = list.querySelector(":scope > .hint");
   if (state.jobs.length && empty) empty.remove();
   const order = [];
+  let doneVideos = 0;
   for (const j of state.jobs) {
+    const isDoneVideo = j.status === "done" && j.mode !== "image" && Boolean(j.video || j.full_video);
+    const eagerVideo = isDoneVideo && doneVideos < 3;
+    if (isDoneVideo) doneVideos++;
     const skill = j.skill ? (state.config?.skills.find(s => s.id === j.skill)?.title || j.skill) : "";
     const model = j.unet ? shortModelName(j.unet) : "";
+    const elapsed = fmtElapsed(j.elapsed);
     const h = `<div class="job" data-id="${j.id}">${jobMedia(j)}<div class="jbody">
       <div class="jmeta"><span class="st ${j.status}">${STATUS[j.status]}</span>
         <span class="task">${TASK_NAME[j.task] || "参考"}${j.extend ? "＋延伸" : ""}</span>
@@ -118,6 +157,7 @@ function renderJobs() {
           `<span>${j.seconds}s</span><span>${INTENSITY[j.intensity] || j.intensity}</span>${skill ? `<span>${esc(skill)}</span>` : ""}`}
         ${model ? `<span class="model" title="${esc(j.unet)}">${esc(model)}</span>` : ""}
         ${j.steps ? `<span>${esc(j.steps)} 步</span>` : ""}
+        ${elapsed ? `<span title="实际生成耗时">⏱ ${elapsed}</span>` : ""}
         ${j.seed != null ? `<span>seed ${j.seed}</span>` : ""}<span>${new Date(j.created * 1000).toLocaleString()}</span></div>
       <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
       ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
@@ -134,6 +174,7 @@ function renderJobs() {
     const current = existing.get(j.id);
     existing.delete(j.id);
     if (current?.dataset.html === h) {
+      if (activeJob(j)) updateCardProgress(current, j);
       order.push(current);
       continue;
     }
@@ -141,10 +182,20 @@ function renderJobs() {
     wrapper.innerHTML = h;
     const card = wrapper.firstElementChild;
     card.dataset.html = h;
+    if (activeJob(j)) updateCardProgress(card, j);
     if (current) current.replaceWith(card);
+    const videoEl = $("video", card);
+    if (videoEl) {
+      if (eagerVideo) videoEl.preload = "metadata";
+      else if (videoPreloadObserver) videoPreloadObserver.observe(videoEl);
+    }
     order.push(card);
   }
-  existing.forEach(card => card.remove());
+  existing.forEach(card => {
+    const v = $("video", card);
+    if (v && videoPreloadObserver) videoPreloadObserver.unobserve(v);
+    card.remove();
+  });
   if (!order.length) {
     if (!empty) list.innerHTML = `<div class="hint">还没有作品，写一段描述按下「生成视频」吧！</div>`;
     return;
@@ -157,7 +208,8 @@ function renderJobs() {
 }
 function schedulePoll(active) {
   clearTimeout(schedulePoll.timer);
-  schedulePoll.timer = setTimeout(loadJobs, active ? 2000 : 20000);
+  const delay = document.hidden ? (active ? 10000 : 30000) : (active ? 2000 : 20000);
+  schedulePoll.timer = setTimeout(loadJobs, delay);
 }
 
 function reuseJob(job) {
@@ -176,6 +228,10 @@ function reuseJob(job) {
   }
   $("#skill").value = job.skill || "";
   $("#seed").value = job.seed;
+  if (typeof job.fast === "boolean") {
+    $("#fastMode").checked = job.fast;
+    updateFastHint();
+  }
   syncSegs();
   savePrefs();
   renderTray(); renderSlots(); renderLibrary();
@@ -231,6 +287,9 @@ async function deleteJob(job) {
 
 export function bindJobs() {
   $("#jobFilter").addEventListener("change", filterJobs);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) loadJobs();
+  });
   $("#jobList").addEventListener("click", async e => {
     const card = e.target.closest(".job");
     const job = state.jobs.find(j => j.id === card?.dataset.id);

@@ -89,7 +89,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.copy_media(stream, length)
 
     def proxy_view(self, cfg, query, head_only):
-        q = urllib.parse.urlencode(dict(urllib.parse.parse_qsl(query)))
+        params = dict(urllib.parse.parse_qsl(query))
+        local_path = media.local_comfy_output(cfg, params)
+        if local_path is not None:
+            return self.send_file(local_path, head_only)
+        q = urllib.parse.urlencode(params)
         headers = {"Range": self.headers["Range"]} if not head_only and "Range" in self.headers else {}
         req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + "/view?" + q, headers=headers,
                                      method="HEAD" if head_only else "GET")

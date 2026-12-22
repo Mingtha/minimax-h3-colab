@@ -500,12 +500,16 @@ def _refresh_jobs(cfg):
                 clean_extend_tail(cfg, job)
                 continue
             if entry and job.get("mode") == "image":
-                learn_image(MONITOR.snapshot(prompt_id))
+                st = MONITOR.snapshot(prompt_id)
+                learn_image(st)
                 if entry["status"].get("status_str") == "error":
                     job.update(status="error", error=execution_error(entry))
                     continue
+                finished = time.time()
                 miswired = check_image_wiring(entry, [{"comfy_name": n} for n in job.get("refs", [])])
-                job.update(image=saved_image(entry), finished=time.time(), status="done")
+                job.update(image=saved_image(entry), finished=finished, status="done")
+                if st and st.get("started"):
+                    job["elapsed"] = round(max(0.0, (st.get("finished") or finished) - st["started"]), 1)
                 if miswired:
                     job.update(status="error", error=miswired)
                 continue
@@ -516,7 +520,10 @@ def _refresh_jobs(cfg):
                 if entry["status"].get("status_str") == "error":
                     job.update(status="error", error=execution_error(entry))
                     continue
-                job.update(video=saved_video(entry), finished=time.time())
+                finished = time.time()
+                job.update(video=saved_video(entry), finished=finished)
+                if st and st.get("started"):
+                    job["elapsed"] = round(max(0.0, (st.get("finished") or finished) - st["started"]), 1)
                 if job.get("extend") and job["video"]:
                     job["status"] = "joining"
                     joining.append(dict(job))

@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-2"
-NOTEBOOK_RELEASE_NOTE = "A100/L4 两档缓存优化、Spark-Attn/多参考稀疏与 ForecastCache 上游加速、本地 SSD 暂存、云端记住页面偏好"
+NOTEBOOK_VERSION = "v2026.12.22-3"
+NOTEBOOK_RELEASE_NOTE = "A100/L4 两档加速、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放、前端懒加载与耗时展示"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -1313,7 +1313,7 @@ if re.search(r'\bL4\b', gpu):
 elif 'A100' in gpu or 'H100' in gpu or hw['vram_gib'] >= 64:
     env['H3TOYBOX_GPU_PROFILE'] = 'a100'
 toybox = _h3_popen([sys.executable, 'server.py'], cwd=APP, env=env, log_path='/content/toybox.log')
-wait_http('http://127.0.0.1:8190/api/config', 'H3 Toybox', '/content/toybox.log', proc=toybox, tries=30)
+wait_http('http://127.0.0.1:8190/api/config', 'H3 Toybox', '/content/toybox.log', proc=toybox, tries=60)
 rewriter_enabled = rewriter_installed and (cfg.get('rewriter') or {}).get('provider', 'local') == 'local'
 _h3_render('启动就绪台', _h3_grid([
     ('笔记版本', ''' + repr(NOTEBOOK_VERSION) + r'''),
@@ -1365,7 +1365,7 @@ COMFY_STEPS = '''| 步骤 | 操作 |
 | ② | 启动后台服务 |
 | ③ | 用 Colab 代理打开 ComfyUI，或用 ③-b 开备用隧道 |
 | ④ | 选择主模型并下载所需文件 |'''
-TOKEN_HINT = '推荐使用 L4 GPU。在左侧「密钥」添加只读 `HF_TOKEN` 并开启笔记本访问权限。'
+TOKEN_HINT = '支持 L4 / A100（80G 自动满血加速）。在左侧「密钥」添加只读 `HF_TOKEN` 并开启笔记本访问权限。'
 
 
 def build_notebooks() -> dict[str, list[dict]]:
