@@ -3,7 +3,7 @@ import random
 import re
 import time
 
-from .comfy import N_IMG_SAMPLER, N_SAMPLER, node_capabilities
+from .comfy import N_IMG_SAMPLER, N_SAMPLER
 from .media import asset, last_frame, library_index
 from .store import (
     DEFAULT_CONFIG, DEFAULT_STATS, FPS, LIBRARY, REF_WORK, STATS_LOCK, STATS_PATH, TEMPLATE_PATH,
@@ -329,7 +329,7 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     return wf, wf[N_SAMPLER]["inputs"]["seed"]
 
 
-def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None, capabilities=None):
+def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None):
     if not needs_turbo_lora(unet_name) and N_TURBO_LORA in wf:
         bypass(wf, N_TURBO_LORA)
     if task != "Ref2VA" and N_REF2VA_LORA in wf:
@@ -348,14 +348,13 @@ def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None, capa
             node = wf[node_id]
             node["inputs"]["strength_model"] = round(node["inputs"]["strength_model"] * mult, 4)
 
-    caps = node_capabilities(cfg) if capabilities is None else capabilities
     mode = cfg.get("sparse_attention", "fast")
     fast = bool(req.get("fast", True))
     if (mode == "off" or (mode == "fast" and not fast)) and N_SPARSE_ATTN in wf:
         bypass(wf, N_SPARSE_ATTN)
     elif N_SPARSE_ATTN in wf:
         sp = wf[N_SPARSE_ATTN]["inputs"]
-        if cfg.get("sparse_method", "spark-attn") == "spark-attn" and caps.get("spark_attn"):
+        if cfg.get("sparse_method", "spark-attn") == "spark-attn":
             sp["selection"] = "spark-attn"
             sp.pop("selection.tau", None)
             sp["selection.keep_percent"] = 20.0
@@ -365,17 +364,15 @@ def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None, capa
             sp["selection.tau"] = 1.3
         chosen = chosen or {}
         heavy_refs = bool(chosen.get("video")) or len(chosen.get("image") or ()) >= 2
-        if cfg.get("sparse_refs", "auto") == "auto" and heavy_refs and caps.get("text_and_audio"):
-            sp["sink_conditioning"] = "text_and_audio"
-        else:
-            sp["sink_conditioning"] = "exact_kv_and_rows"
+        sp["sink_conditioning"] = (
+            "text_and_audio" if cfg.get("sparse_refs", "auto") == "auto" and heavy_refs else "exact_kv_and_rows"
+        )
 
     if N_SAMPLER in wf:
         wf[N_SAMPLER]["inputs"]["upscaler_unload"] = not bool(cfg.get("keep_upscaler_loaded", False))
         total_steps = int(wf[N_SCHED]["inputs"].get("steps", 8)) if N_SCHED in wf else 8
         fc_mode = cfg.get("forecast_cache", "auto")
-        use_forecast = fc_mode == "on" or (fc_mode == "auto" and not is_accelerated_unet(unet_name) and total_steps >= 12)
-        if use_forecast and caps.get("forecast_cache"):
+        if fc_mode == "on" or (fc_mode == "auto" and not is_accelerated_unet(unet_name) and total_steps >= 12):
             model_ref = wf[N_SAMPLER]["inputs"]["model"]
             wf[N_FORECAST] = {
                 "class_type": "ForecastCache",
@@ -543,10 +540,10 @@ def saved_video(entry):
     """The video our SaveVideo node wrote.
 
     LoadVideo also reports its input file as a UI output (type "input"), so only files of
-    type "output" count, and the save node ("sv"; "364" for H3 Studio's VHS jobs) is preferred.
+    type "output" count, and the SaveVideo node ("sv") is preferred.
     """
     outputs = entry.get("outputs", {})
-    ordered = [outputs[k] for k in ("sv", "364") if k in outputs] + list(outputs.values())
+    ordered = ([outputs["sv"]] if "sv" in outputs else []) + list(outputs.values())
     for node_out in ordered:
         for key in ("images", "gifs", "videos", "video"):
             for f in node_out.get(key, []) or []:

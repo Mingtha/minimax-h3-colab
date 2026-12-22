@@ -901,8 +901,6 @@ def comfy_launch(digital: bool) -> str:
 wf_dir = COMFY / 'user/default/workflows'
 wf_dir.mkdir(parents=True, exist_ok=True)
 (wf_dir / 'H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
-for old_name in ('H3數字人.json', 'H3数字人.json'):
-    (wf_dir / old_name).unlink(missing_ok=True)
 Path('/content/H3_digital_human.json').write_text(UI_WORKFLOW, encoding='utf-8')
 '''
         result += WORKFLOW_SYNC
@@ -1260,26 +1258,7 @@ if SAVE_TO_DRIVE:
         _h3_render('云端硬盘未挂载', _h3_grid([('本次保存目录', DATA), ('挂载错误', exc)]), 'amber')
 
 output_root = DATA / 'output'
-videos = output_root / 'H3Toybox'
-videos.mkdir(parents=True, exist_ok=True)
-old_dirs = [DATA / 'videos']
-old_output = COMFY / 'output/H3Toybox'
-if old_output.is_symlink():
-    old_dirs.append(old_output.resolve())
-    old_output.unlink()
-else:
-    old_dirs.append(old_output)
-for old in old_dirs:
-    if old.is_dir() and old.resolve() != videos.resolve():
-        for file in old.iterdir():
-            target = videos / file.name
-            if file.is_file() and not target.exists():
-                # Drive 与运行时可能是两个挂载点，写完后再替换目标文件并删除旧文件。
-                with tempfile.TemporaryDirectory(dir=videos) as staging:
-                    copy = Path(staging) / file.name
-                    shutil.copyfile(file, copy)
-                    copy.replace(target)
-                file.unlink()
+(output_root / 'H3Toybox').mkdir(parents=True, exist_ok=True)
 
 hw = _h3_hw_profile()
 server, accel_labels = _h3_start_comfy(COMFY, ['--output-directory', str(output_root)], hw)
