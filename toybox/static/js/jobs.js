@@ -318,6 +318,7 @@ export function bindJobs() {
         e.target.disabled = true;
         try {
           const retried = await api("api/jobs/retry", { id: job.id });
+          pollDriveSync(true);
           toast(retried.status === "rewriting" ? "已重新提交，后台改写提示词中 ✨" : "已重新加入队列 ↻");
           await loadJobs();
         } finally {
@@ -328,6 +329,7 @@ export function bindJobs() {
         e.target.disabled = true;
         try {
           await api("api/jobs/cancel", { id: job.id });
+          pollDriveSync(true);
           toast("任务已取消");
           await loadJobs();
         } finally {

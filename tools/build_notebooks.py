@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-11"
-NOTEBOOK_RELEASE_NOTE = "修复跨运行时出片同名覆盖云文件（唯一文件名）、A100-40GB 内存缓存适配、Google Drive 本地 SSD 加速 + 云同步状态、aria2c 16 连接下载、默认 G4 GPU"
+NOTEBOOK_VERSION = "v2026.12.22-12"
+NOTEBOOK_RELEASE_NOTE = "跨运行时唯一文件名防覆盖、云同步严格先文件后索引落盘、A100-40GB 内存缓存适配、Google Drive 本地 SSD 加速 + 云同步状态、aria2c 下载、默认 G4 GPU"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -145,7 +145,7 @@ def _h3_stop(proc):
     if proc is not None and proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
@@ -937,7 +937,9 @@ def _h3_download(downloads, missing, cache):
                         )
                         downloaded = True
                     except urllib.error.HTTPError as exc:
-                        if exc.code in (401, 403, 404):
+                        if exc.code == 401:
+                            raise RuntimeError('HF_TOKEN 无效或已过期，请在表单填入新的只读令牌（或填 __CLEAR__ 清除已记忆的旧令牌）') from exc
+                        if exc.code in (403, 404):
                             raise
                     except Exception:
                         with lock:

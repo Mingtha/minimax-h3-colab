@@ -1,5 +1,5 @@
 import {
-  $, $$, state, api, toast, esc, assetById, thumbStyle, fmtEta, savePrefs, syncSegs, PREF_SEGS,
+  $, $$, state, api, pollDriveSync, toast, esc, assetById, thumbStyle, fmtEta, savePrefs, syncSegs, PREF_SEGS,
   KIND_LABEL, KIND_ICON, MENTION_RE, MENTION_KIND, PLACEHOLDER, REF_HINT, PICTURE_TRAY, TASK_NAME,
 } from "./state.js";
 
@@ -303,6 +303,7 @@ export async function doGenerate(loadJobs) {
     }
     setBusy(true, "送出中…");
     await api("api/generate", body);
+    pollDriveSync(true);
     toast(body.rewrite ? "已丢进队列，后台改写提示词中 ✨" : "丢进玩具箱了！🎁");
   } catch (e) {
     toast(e.message, true);

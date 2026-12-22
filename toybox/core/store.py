@@ -245,6 +245,7 @@ class _DriveSync:
     def __init__(self):
         self._cond = threading.Condition()
         self._queue = deque()
+        self._seq = 0
         self._pending_json = {}
         self._pending_ops = {}
         self._failed = {}
@@ -261,10 +262,11 @@ class _DriveSync:
     def enqueue_json(self, key, payload):
         with self._cond:
             self._failed.pop(key, None)
-            is_new = key not in self._pending_json
-            self._pending_json[key] = payload
-            if is_new:
-                self._queue.append(("json", key))
+            self._seq += 1
+            self._pending_json[key] = (self._seq, payload)
+            # Always append a fresh sequence entry at the tail so JSON metadata never flushes ahead
+            # of preceding media file copies; stale earlier queue entries for the same key are skipped.
+            self._queue.append(("json", key, self._seq))
             self._ensure_started()
             self._cond.notify_all()
 
@@ -272,10 +274,9 @@ class _DriveSync:
         src_p, dest_p = Path(src), Path(dest)
         with self._cond:
             self._failed.pop(dest_p, None)
-            is_new = dest_p not in self._pending_ops
-            self._pending_ops[dest_p] = ("copy", src_p)
-            if is_new:
-                self._queue.append(("op", dest_p))
+            self._seq += 1
+            self._pending_ops[dest_p] = (self._seq, "copy", src_p)
+            self._queue.append(("op", dest_p, self._seq))
             self._ensure_started()
             self._cond.notify_all()
 
@@ -283,10 +284,9 @@ class _DriveSync:
         dest_p = Path(dest)
         with self._cond:
             self._failed.pop(dest_p, None)
-            is_new = dest_p not in self._pending_ops
-            self._pending_ops[dest_p] = ("unlink", None)
-            if is_new:
-                self._queue.append(("op", dest_p))
+            self._seq += 1
+            self._pending_ops[dest_p] = (self._seq, "unlink", None)
+            self._queue.append(("op", dest_p, self._seq))
             self._ensure_started()
             self._cond.notify_all()
 
@@ -314,16 +314,13 @@ class _DriveSync:
             items = list(self._failed.items())
             self._failed.clear()
             for target, (op_kind, arg, _) in items:
+                self._seq += 1
                 if op_kind == "json":
-                    is_new = target not in self._pending_json
-                    self._pending_json[target] = arg
-                    if is_new:
-                        self._queue.append(("json", target))
+                    self._pending_json[target] = (self._seq, arg)
+                    self._queue.append(("json", target, self._seq))
                 else:
-                    is_new = target not in self._pending_ops
-                    self._pending_ops[target] = (op_kind, arg)
-                    if is_new:
-                        self._queue.append(("op", target))
+                    self._pending_ops[target] = (self._seq, op_kind, arg)
+                    self._queue.append(("op", target, self._seq))
             if items:
                 self._ensure_started()
                 self._cond.notify_all()
@@ -344,16 +341,19 @@ class _DriveSync:
             with self._cond:
                 while not self._queue:
                     self._cond.wait()
-                kind, target = self._queue.popleft()
+                kind, target, seq = self._queue.popleft()
                 if kind == "json":
-                    payload = self._pending_json.pop(target, None)
-                    if payload is None:
+                    entry = self._pending_json.get(target)
+                    if entry is None or entry[0] != seq:
                         continue
-                    op = ("json", payload)
+                    self._pending_json.pop(target, None)
+                    op = ("json", entry[1])
                 else:
-                    op = self._pending_ops.pop(target, None)
-                    if op is None:
+                    entry = self._pending_ops.get(target)
+                    if entry is None or entry[0] != seq:
                         continue
+                    self._pending_ops.pop(target, None)
+                    op = (entry[1], entry[2])
                 self._inflight += 1
             err = None
             try:
@@ -662,7 +662,9 @@ def resolve_library_file(cfg, filename, *, cache_thumb=False):
         cached = safe_local_file(LOCAL_LIBRARY, filename)
         if cached is not None:
             try:
-                atomic_copy_file(drive_file, cached)
+                with _path_lock(_path_key(cached)):
+                    if not cached.is_file():
+                        atomic_copy_file(drive_file, cached)
                 return cached
             except OSError:
                 pass
@@ -739,10 +741,13 @@ def restore_inputs(cfg):
 
     def copy_one(pair):
         src, dest = pair
-        with _path_lock(_path_key(dest)):
-            if not dest.exists() and src.is_file():
-                atomic_copy_file(src, dest)
-                return 1
+        try:
+            with _path_lock(_path_key(dest)):
+                if not dest.exists() and src.is_file():
+                    atomic_copy_file(src, dest)
+                    return 1
+        except OSError:
+            logging.warning("Could not restore %s to %s", src, dest)
         return 0
 
     if len(pending) == 1:
