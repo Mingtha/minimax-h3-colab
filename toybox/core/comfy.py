@@ -339,3 +339,53 @@ def list_unets(cfg, *, force=False):
 
 def list_rewriter_models(cfg, *, force=False):
     return _list_models(cfg, "CLIPLoader", _rewriter_names, force)
+
+
+_NODE_CAPS_CACHE = {}
+_NODE_CAPS_TTL = 60
+_NODE_CAPS_LOCK = threading.Lock()
+
+
+def _extract_combo_keys(spec):
+    """Extract string option keys from ComfyUI V1 or V3 (COMBO / DYNAMICCOMBO) /object_info specs."""
+    if not isinstance(spec, list) or not spec:
+        return set()
+    first = spec[0]
+    if isinstance(first, list):
+        return {v for v in first if isinstance(v, str)}
+    meta = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    opts = meta.get("options")
+    if isinstance(opts, list):
+        keys = set()
+        for item in opts:
+            if isinstance(item, str):
+                keys.add(item)
+            elif isinstance(item, dict) and isinstance(item.get("key"), str):
+                keys.add(item["key"])
+        return keys
+    return set()
+
+
+def node_capabilities(cfg, *, force=False):
+    """Probe ComfyUI for recent MiniMax-H3 acceleration features (spark-attn, text_and_audio, ForecastCache)."""
+    url = cfg.get("comfy_url", "")
+    with _NODE_CAPS_LOCK:
+        cached = _NODE_CAPS_CACHE.get(url)
+        if not force and cached and time.monotonic() < cached[0]:
+            return dict(cached[1])
+    caps = {"spark_attn": False, "text_and_audio": False, "forecast_cache": False}
+    try:
+        sparse_info = comfy(cfg, "/object_info/BlockSparseAttention", timeout=5)
+        req = sparse_info.get("BlockSparseAttention", {}).get("input", {}).get("required", {})
+        caps["spark_attn"] = "spark-attn" in _extract_combo_keys(req.get("selection"))
+        caps["text_and_audio"] = "text_and_audio" in _extract_combo_keys(req.get("sink_conditioning"))
+    except Exception:
+        return caps
+    try:
+        fc_info = comfy(cfg, "/object_info/ForecastCache", timeout=5)
+        caps["forecast_cache"] = isinstance(fc_info, dict) and "ForecastCache" in fc_info
+    except Exception:
+        caps["forecast_cache"] = False
+    with _NODE_CAPS_LOCK:
+        _NODE_CAPS_CACHE[url] = (time.monotonic() + _NODE_CAPS_TTL, dict(caps))
+    return caps

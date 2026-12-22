@@ -78,7 +78,8 @@ export function updateFastHint() {
   const fast = $("#fastMode").checked;
   const { config, effective_steps } = state.config;
   const sparse = config.sparse_attention === "on" || (config.sparse_attention === "fast" && fast);
-  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · ${sparse ? "稀疏加速" : "全注意力"}`;
+  const sparseLabel = config.sparse_method === "sol-attn" ? "Sol 稀疏加速" : "Spark 稀疏加速";
+  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · ${sparse ? sparseLabel : "全注意力"}`;
 }
 
 function renderModelSettings() {
@@ -137,6 +138,9 @@ function openSettings(provider) {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
+  $("#cfgSparseMethod").value = c.sparse_method || "spark-attn";
+  $("#cfgSparseRefs").value = c.sparse_refs || "auto";
+  $("#cfgForecastCache").value = c.forecast_cache || "auto";
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
   $("#cfgMtp").value = rw.mtp;
@@ -196,6 +200,9 @@ async function saveSettings() {
   c.unet = $("#cfgUnet").value || c.unet;
   c.image.ph3.unet = $("#cfgPh3Unet").value;
   c.sparse_attention = $("#cfgSparse").value;
+  c.sparse_method = $("#cfgSparseMethod").value;
+  c.sparse_refs = $("#cfgSparseRefs").value;
+  c.forecast_cache = $("#cfgForecastCache").value;
   c.agent.max_seconds = $("#cfgAgentMax").value;
   const provider = $("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {

@@ -169,6 +169,21 @@
         <label>主模型（视频）<select id="cfgUnet"></select></label>
         <label>P-H3 生图底模<select id="cfgPh3Unet"><option value="">跟随视频主模型</option></select></label>
         <label>动态画质（稀疏注意力）<select id="cfgSparse"><option value="fast">仅快速模式启用（推荐，普通模式全注意力更清晰）</option><option value="off">始终关闭（最高画质，速度较慢）</option><option value="on">始终启用（最快速度）</option></select></label>
+        <div class="grid2">
+          <label>稀疏算法
+            <select id="cfgSparseMethod">
+              <option value="spark-attn">Spark-Attn（推荐，高保真 + CUDA 内核）</option>
+              <option value="sol-attn">Sol-Attn（经典自适应阈值）</option>
+            </select>
+          </label>
+          <label>多参考加速
+            <select id="cfgSparseRefs">
+              <option value="auto">自动（文字音频精确，多参考稀疏）</option>
+              <option value="exact">始终全精确</option>
+            </select>
+          </label>
+        </div>
+        <label>步间预测缓存（ForecastCache）<select id="cfgForecastCache"><option value="auto">自动（20+ 步非加速模型自动启用，Turbo 8 步跳过）</option><option value="on">始终启用（实验）</option><option value="off">关闭</option></select></label>
         <label>短片最大时长（秒）<input id="cfgAgentMax" type="number" min="30" max="180" step="1"></label>
         <div id="cfgModelSteps" class="hint"></div>
         <button type="button" id="refreshModels" class="pill small">↻ 刷新模型列表</button>

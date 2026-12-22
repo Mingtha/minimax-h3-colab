@@ -28,6 +28,9 @@ PORT = int(os.environ.get("H3TOYBOX_PORT", 8190))
 FPS = 24
 JOIN_CRF = "14"
 SPARSE_ATTENTION_MODES = ("fast", "on", "off")
+SPARSE_METHODS = ("spark-attn", "sol-attn")
+SPARSE_REFS_MODES = ("auto", "exact")
+FORECAST_CACHE_MODES = ("auto", "on", "off")
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
@@ -62,6 +65,9 @@ DEFAULT_CONFIG = {
     "steps": {"normal": [12, 6], "fast": [8, 4]},
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     "sparse_attention": "fast",
+    "sparse_method": "spark-attn",
+    "sparse_refs": "auto",
+    "forecast_cache": "auto",
     "keep_upscaler_loaded": False,
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
@@ -290,6 +296,12 @@ def load_config():
         _normalize_agent_max(cfg)
         if cfg.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
             cfg["sparse_attention"] = "fast"
+        if cfg.get("sparse_method") not in SPARSE_METHODS:
+            cfg["sparse_method"] = "spark-attn"
+        if cfg.get("sparse_refs") not in SPARSE_REFS_MODES:
+            cfg["sparse_refs"] = "auto"
+        if cfg.get("forecast_cache") not in FORECAST_CACHE_MODES:
+            cfg["forecast_cache"] = "auto"
         secrets = load_json(SECRETS_PATH, {})
         for a, b in API_KEYS:
             if secrets.get(b):
@@ -329,6 +341,12 @@ def save_config(new):
         _normalize_agent_max(stored)
         if stored.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
             stored["sparse_attention"] = "fast"
+        if stored.get("sparse_method") not in SPARSE_METHODS:
+            stored["sparse_method"] = "spark-attn"
+        if stored.get("sparse_refs") not in SPARSE_REFS_MODES:
+            stored["sparse_refs"] = "auto"
+        if stored.get("forecast_cache") not in FORECAST_CACHE_MODES:
+            stored["forecast_cache"] = "auto"
         for a, b in API_KEYS:  # keys written by older versions into config.json
             stored.get(a, {}).get(b, {}).pop("api_key", None)
         save_json(CONFIG_PATH, stored)
