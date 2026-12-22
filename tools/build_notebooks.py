@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-7"
-NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、aria2c 16 连接大文件直连加速与平滑速率统计、HF_TOKEN 云端硬盘记忆、Spark-Attn 与本地直出播放"
+NOTEBOOK_VERSION = "v2026.12.22-8"
+NOTEBOOK_RELEASE_NOTE = "Google Drive 全链路本地 SSD 加速（上传/缩略图/出片秒级响应+后台同步）、aria2c 16 连接下载、HF_TOKEN 记忆、默认 G4 GPU"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -1467,8 +1467,11 @@ if missing_env:
 _h3_stop(globals().get('toybox'))
 _h3_stop(globals().get('server'))
 
-output_root = DATA / 'output'
+# ComfyUI 输出先落本地 SSD（避免 Google Drive FUSE 阻塞生图/出片与播放），Toybox 后台自动异步同步到 DATA/output。
+output_root = COMFY / 'output'
 (output_root / 'H3Toybox').mkdir(parents=True, exist_ok=True)
+if str(DATA).startswith('/content/drive/'):
+    (DATA / 'output' / 'H3Toybox').mkdir(parents=True, exist_ok=True)
 
 hw = _h3_hw_profile()
 server, accel_labels = _h3_start_comfy(COMFY, ['--output-directory', str(output_root)], hw)

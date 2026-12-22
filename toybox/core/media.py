@@ -13,8 +13,9 @@ from PIL import Image, ImageOps
 
 from .comfy import comfy_download
 from .store import (
-    AUDIO_EXT, FOLDERS_PATH, FPS, IMAGE_EXT, JOBS_PATH, JOIN_CRF, LIBRARY, OUTPUTS, VIDEO_EXT,
-    atomic_copy_file, comfy_input_dir, load_json, local_comfy_output, safe_local_file, save_json,
+    AUDIO_EXT, FOLDERS_PATH, FPS, IMAGE_EXT, JOBS_PATH, JOIN_CRF, LIBRARY, LOCAL_LIBRARY, OUTPUTS, VIDEO_EXT,
+    atomic_copy_file, comfy_input_dir, load_config, load_json, local_comfy_output, resolve_library_file,
+    resolve_output_file, safe_local_file, save_json, sync_file_to_drive, unlink_on_drive,
 )
 
 
@@ -139,17 +140,27 @@ def add_asset_stream(cfg, filename, stream, content_length, folder=None):
             raise ValueError(f"无法读取上传的{kind}文件：{exc}") from exc
         tmp.replace(dest)
         tmp = None
-        atomic_copy_file(dest, stored)
-        if thumb_tmp is not None:
-            atomic_copy_file(thumb_tmp, thumb)
-            thumb_tmp.unlink(missing_ok=True)
-            thumb_tmp = None
+        if LOCAL_LIBRARY is not None:
+            LOCAL_LIBRARY.mkdir(parents=True, exist_ok=True)
+            if thumb_tmp is not None:
+                local_thumb = LOCAL_LIBRARY / thumb.name
+                thumb_tmp.replace(local_thumb)
+                thumb_tmp = None
+                sync_file_to_drive(local_thumb, thumb)
+            sync_file_to_drive(dest, stored)
+        else:
+            atomic_copy_file(dest, stored)
+            if thumb_tmp is not None:
+                atomic_copy_file(thumb_tmp, thumb)
+                thumb_tmp.unlink(missing_ok=True)
+                thumb_tmp = None
         with LIBRARY_LOCK:
             index = library_index()
             index.insert(0, item)
             save_json(LIBRARY / "library.json", index)
     except BaseException:
-        for path in (tmp, thumb_tmp, stored, dest, thumb):
+        local_thumb = (LOCAL_LIBRARY / thumb.name) if LOCAL_LIBRARY is not None else None
+        for path in (tmp, thumb_tmp, stored, dest, thumb, local_thumb):
             if path is not None:
                 path.unlink(missing_ok=True)
         raise
@@ -167,7 +178,7 @@ def add_output_to_library(cfg, job_id, folder=None):
         raise ValueError("这个工作还没有完成的视频")
     if job.get("full_video") and not job.get("image"):
         name = job["full_video"]
-        source = safe_local_file(OUTPUTS, name)
+        source = resolve_output_file(name)
         if source is None:
             raise ValueError("无效的输出文件路径")
         return _import_output(cfg, name, source, folder)
@@ -213,10 +224,14 @@ def delete_assets(cfg, asset_ids):
             save_json(LIBRARY / "library.json", [item for item in index if item.get("id") not in ids])
     inp = comfy_input_dir(cfg)
     for item in deleted:
-        for base, key in ((LIBRARY, "file"), (LIBRARY, "thumb"), (inp, "comfy_name")):
-            path = safe_local_file(base, item.get(key)) if base is not None else None
+        for base, key in ((LOCAL_LIBRARY, "file"), (LOCAL_LIBRARY, "thumb"), (inp, "comfy_name")):
+            path = safe_local_file(base, item.get(key)) if base is not None and base.is_dir() else None
             if path is not None and path.is_file():
                 path.unlink(missing_ok=True)
+        for key in ("file", "thumb"):
+            path = safe_local_file(LIBRARY, item.get(key))
+            if path is not None:
+                unlink_on_drive(path)
     return {"ok": True, "deleted": len(deleted)}
 
 
@@ -266,8 +281,11 @@ def asset(asset_id):
     return item
 
 
-def media_path(item):
-    return Path(item["path"]) if item.get("path") else LIBRARY / item["file"]
+def media_path(item, cfg=None):
+    if item.get("path"):
+        return Path(item["path"])
+    resolved = resolve_library_file(cfg or load_config(), item["file"])
+    return resolved if resolved is not None else LIBRARY / item["file"]
 
 
 def ffmpeg_exe():

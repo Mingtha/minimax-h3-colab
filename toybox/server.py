@@ -1,11 +1,14 @@
 """Serve H3 Toybox with ComfyUI's Python (including under python -I)."""
 import http.client
 import json
+import logging
 import mimetypes
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -36,6 +39,8 @@ def file_range(value, total):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt, *args):
         pass
 
@@ -57,8 +62,8 @@ class Handler(BaseHTTPRequestHandler):
             if remaining is not None:
                 remaining -= len(chunk)
 
-    def send_file(self, path, head_only=False):
-        if not path.is_file():
+    def send_file(self, path, head_only=False, *, immutable=False):
+        if path is None or not path.is_file():
             return self.send_error(404)
         with path.open("rb") as stream:
             total = os.fstat(stream.fileno()).st_size
@@ -82,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-cache")
             self.end_headers()
             if not head_only:
                 stream.seek(start)
@@ -92,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         params = dict(urllib.parse.parse_qsl(query))
         local_path = store.local_comfy_output(cfg, params)
         if local_path is not None:
-            return self.send_file(local_path, head_only)
+            return self.send_file(local_path, head_only, immutable=True)
         q = urllib.parse.urlencode(params)
         headers = {"Range": self.headers["Range"]} if not head_only and "Range" in self.headers else {}
         req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + "/view?" + q, headers=headers,
@@ -106,6 +111,10 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
                 if key in upstream.headers:
                     self.send_header(key, upstream.headers[key])
+            if upstream.status in (200, 206):
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            if "Content-Length" not in upstream.headers:
+                self.close_connection = True
             self.end_headers()
             if not head_only:
                 try:
@@ -127,9 +136,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == "/":
                 return self.send_file(store.STATIC / "index.html", head_only)
-            for prefix, base in (("/static/", store.STATIC), ("/library/", store.LIBRARY), ("/outputs/", store.OUTPUTS)):
-                if url.path.startswith(prefix):
-                    return self.send_file(store.safe_child(base, url.path[len(prefix):]), head_only)
+            if url.path.startswith("/static/"):
+                return self.send_file(store.safe_child(store.STATIC, url.path[len("/static/"):]), head_only)
+            if url.path.startswith("/library/"):
+                rel = urllib.parse.unquote(url.path[len("/library/"):])
+                cfg = store.load_config()
+                return self.send_file(store.resolve_library_file(cfg, rel, cache_thumb=True), head_only, immutable=True)
+            if url.path.startswith("/outputs/"):
+                rel = urllib.parse.unquote(url.path[len("/outputs/"):])
+                return self.send_file(store.resolve_output_file(rel), head_only, immutable=True)
             if url.path == "/api/view":
                 return self.proxy_view(store.load_config(), url.query, head_only)
             if head_only:
@@ -240,23 +255,45 @@ def recover_stale_state(cfg):
     agent.recover_stale_runs()
 
 
+def _restore_inputs_bg(cfg):
+    try:
+        n = store.restore_inputs(cfg)
+        if n:
+            print(f"Restored {n} library files into local cache / ComfyUI input")
+    except Exception:
+        logging.exception("Background restore_inputs failed")
+
+
 def main():
     store.LIBRARY.mkdir(parents=True, exist_ok=True)
     store.OUTPUTS.mkdir(parents=True, exist_ok=True)
+    if store.LOCAL_LIBRARY is not None:
+        store.LOCAL_LIBRARY.mkdir(parents=True, exist_ok=True)
+    if store.LOCAL_OUTPUTS is not None:
+        store.LOCAL_OUTPUTS.mkdir(parents=True, exist_ok=True)
     cfg = store.load_config()
-    n = store.restore_inputs(cfg)
-    if n:
-        print(f"Restored {n} library files into ComfyUI's input folder")
     # Windows lets a second process bind the same port when SO_REUSEADDR is set; an old server
     # would then keep answering. Refuse instead, so a double start fails loudly.
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
     with ThreadingHTTPServer(("127.0.0.1", store.PORT), Handler) as httpd:
+        def _shutdown(signum, frame):
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(sig, _shutdown)
+            except (OSError, ValueError):
+                pass
         recover_stale_state(cfg)
         jobs.get_jobs_snapshot(cfg)  # Warm the jobs and ETA caches before serving requests.
+        threading.Thread(target=_restore_inputs_bg, args=(cfg,), daemon=True, name="toybox-restore-inputs").start()
         comfy.MONITOR.start()
         jobs.JobRefresher().start()
-        print(f"H3 Toybox running at http://127.0.0.1:{httpd.server_port}  (data: {store.DATA})")
-        httpd.serve_forever()
+        mode_note = f", ssd-cache: {store.LOCAL_CACHE}" if store.LOCAL_CACHE else ""
+        print(f"H3 Toybox running at http://127.0.0.1:{httpd.server_port}  (data: {store.DATA}{mode_note})")
+        try:
+            httpd.serve_forever()
+        finally:
+            store.flush_drive_sync()
 
 
 if __name__ == "__main__":

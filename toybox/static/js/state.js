@@ -130,6 +130,31 @@ export async function api(path, body, raw) {
   return data;
 }
 
+export function uploadWithProgress(path, file, headers, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    for (const [key, value] of Object.entries(headers || {})) xhr.setRequestHeader(key, value);
+    if (onProgress) {
+      xhr.upload.addEventListener("progress", e => {
+        if (e.lengthComputable) onProgress(e.loaded, e.total);
+      });
+    }
+    xhr.addEventListener("load", () => {
+      let data;
+      try { data = JSON.parse(xhr.responseText); }
+      catch { return reject(new Error(`服务暂时无响应（HTTP ${xhr.status}），请稍候重试`)); }
+      if (xhr.status < 200 || xhr.status >= 300 || data?.error) {
+        return reject(new Error(data?.error || `请求失败（HTTP ${xhr.status}）`));
+      }
+      resolve(data);
+    });
+    xhr.addEventListener("error", () => reject(new Error("网络中断，上传失败")));
+    xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
+    xhr.send(file);
+  });
+}
+
 export function toast(msg, isError) {
   const t = $("#toast");
   t.textContent = msg;

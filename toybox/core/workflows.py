@@ -7,7 +7,8 @@ from .comfy import N_IMG_SAMPLER, N_SAMPLER
 from .media import asset, last_frame, library_index
 from .store import (
     DEFAULT_CONFIG, DEFAULT_STATS, FPS, LIBRARY, REF_WORK, STATS_LOCK, STATS_PATH, TEMPLATE_PATH,
-    comfy_input_dir, load_config, load_json, load_ui_prefs, public_config, save_json,
+    comfy_input_dir, ensure_comfy_input, load_config, load_json, load_ui_prefs, public_config,
+    resolve_library_file, save_json,
 )
 
 
@@ -199,7 +200,8 @@ def extend_last_frame(cfg, src):
     name = f"h3t_last_{src['id']}.jpg"
     path = comfy_input_dir(cfg, required=True) / name
     if not path.exists():
-        last_frame(LIBRARY / src["file"]).convert("RGB").save(path, quality=95)
+        source_path = resolve_library_file(cfg, src["file"]) or (LIBRARY / src["file"])
+        last_frame(source_path).convert("RGB").save(path, quality=95)
     return {"id": f"last_{src['id']}", "name": "延伸来源最后一帧", "kind": "image", "comfy_name": name,
             "path": str(path), "extend_frame": True}
 
@@ -209,8 +211,12 @@ def collect(cfg, req, text):
     mode = req.get("mode", "ref")
     if mode == "ref":
         tagged, chosen = resolve_mentions(text, req.get("tray", []))
+        for items in chosen.values():
+            for item in items:
+                ensure_comfy_input(cfg, item)
         src = extend_source(req)
         if src:
+            ensure_comfy_input(cfg, src)
             chosen["image"].append(extend_last_frame(cfg, src))
         return tagged, chosen, "Ref2VA", src
     chosen = {"image": [], "video": [], "audio": []}
@@ -223,6 +229,7 @@ def collect(cfg, req, text):
                 item = asset(asset_id)
                 if item["kind"] != "image":
                     raise ValueError("首帧与尾帧必须是图片")
+                ensure_comfy_input(cfg, item)
                 chosen["image"].append(item)
         task = "FL2VA" if first and last else "I2VA" if first else "L2VA"
         return text, chosen, task, None
@@ -423,7 +430,10 @@ def image_refs(req, text, *, cfg=None):
         tagged, refs = text, [index[t["id"]] for t in tray]
     if len(refs) > 9:
         raise ValueError("参考图最多 9 张")
-    if ph3_mode(load_config() if cfg is None else cfg):  # P-H3 reads <Picture N> itself, up to 8 pictures (image_1 = the one edited)
+    active_cfg = load_config() if cfg is None else cfg
+    for item in refs:
+        ensure_comfy_input(active_cfg, item)
+    if ph3_mode(active_cfg):  # P-H3 reads <Picture N> itself, up to 8 pictures (image_1 = the one edited)
         if len(refs) > 8:
             raise ValueError("P-H3 编辑最多 8 张图（第 1 张是要改的那张）")
         return tagged, refs

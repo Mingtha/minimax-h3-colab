@@ -16,8 +16,9 @@ from .comfy import (
 from .media import asset, conform, join_clips
 from .rewriter import raw_prompt, rewrite, rewrite_image_prompt
 from .store import (
-    DEFAULT_STATS, JOBS_PATH, LIBRARY, OUTPUTS, STATS_PATH, atomic_copy_file, comfy_input_dir, comfy_output_dir,
-    load_config, load_json, local_comfy_output, safe_local_file, save_json,
+    DEFAULT_STATS, DRIVE_OUTPUT_DIR, JOBS_PATH, LIBRARY, LOCAL_OUTPUTS, OUTPUTS, STATS_PATH, atomic_copy_file,
+    comfy_input_dir, comfy_output_dir, load_config, load_json, local_comfy_output, resolve_library_file,
+    safe_local_file, save_json, sync_comfy_output_to_drive, sync_file_to_drive, unlink_on_drive,
 )
 from .workflows import (
     N_SAMPLER, N_SCHED, N_UNET, build_generate, check_image_wiring, collect, dims, estimate,
@@ -100,7 +101,8 @@ def _insert_job(job, cfg, req):
 def _build_video(cfg, req, job, final_text, chosen, src, tail):
     size = (job["width"], job["height"])
     if src:
-        conform(LIBRARY / src["file"], comfy_input_dir(cfg, required=True) / tail, *size, src.get("has_audio"),
+        source_path = resolve_library_file(cfg, src["file"]) or (LIBRARY / src["file"])
+        conform(source_path, comfy_input_dir(cfg, required=True) / tail, *size, src.get("has_audio"),
                 tail=cfg["extend"]["tail_seconds"])
     wf, seed = build_generate(cfg, final_text, chosen, job["task"], req, size, {"tail_name": tail} if src else None)
     return wf, {"seed": seed, "unet": wf[N_UNET]["inputs"]["unet_name"], "steps": wf[N_SCHED]["inputs"]["steps"],
@@ -274,15 +276,21 @@ def finish_extend(cfg, job):
             if part is None:
                 part = work_dir / f"{job['id']}_part.mp4"
                 comfy_download(cfg, job["video"], part)
-            first = LIBRARY / src["file"]
+            first = resolve_library_file(cfg, src["file"]) or (LIBRARY / src["file"])
             if not src.get("has_audio", False):
                 full_src = work_dir / f"{job['id']}_src.mp4"
                 conform(first, full_src, width, height, False)
                 first = full_src
             joined = work_dir / name
             join_clips(first, part, joined, width=width, height=height, first_has_audio=True)
-            OUTPUTS.mkdir(exist_ok=True)
-            atomic_copy_file(joined, OUTPUTS / name)
+            if LOCAL_OUTPUTS is not None:
+                LOCAL_OUTPUTS.mkdir(parents=True, exist_ok=True)
+                local_full = LOCAL_OUTPUTS / name
+                atomic_copy_file(joined, local_full)
+                sync_file_to_drive(local_full, OUTPUTS / name)
+            else:
+                OUTPUTS.mkdir(exist_ok=True)
+                atomic_copy_file(joined, OUTPUTS / name)
         return name
     finally:
         clean_extend_tail(cfg, job)
@@ -362,21 +370,43 @@ def delete_job(cfg, job_id):
         deleted = 0
         failed = []
         for kind, subfolder, filename in _job_file_refs(job) - shared:
+            local_targets = []
+            drive_target = None
             if kind == "outputs":
-                target = safe_local_file(OUTPUTS, filename)
-            elif out_dir is not None:
-                target = safe_local_file(out_dir, subfolder, filename)
+                if LOCAL_OUTPUTS is not None and LOCAL_OUTPUTS.is_dir():
+                    local_targets.append(safe_local_file(LOCAL_OUTPUTS, filename))
+                drive_target = safe_local_file(OUTPUTS, filename)
             else:
-                target = None
-            if target is None or not target.is_file():
-                continue
-            try:
-                target.unlink()
+                if out_dir is not None:
+                    local_targets.append(safe_local_file(out_dir, subfolder, filename))
+                if DRIVE_OUTPUT_DIR is not None and DRIVE_OUTPUT_DIR.is_dir():
+                    drive_target = safe_local_file(DRIVE_OUTPUT_DIR, subfolder, filename)
+            removed_any = False
+            for target in local_targets:
+                if target is None or not target.is_file():
+                    continue
+                try:
+                    target.unlink()
+                    removed_any = True
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    failed.append(f"{filename}: {exc}")
+            if drive_target is not None:
+                if drive_target not in local_targets:
+                    if DRIVE_OUTPUT_DIR is not None or LOCAL_OUTPUTS is not None:
+                        unlink_on_drive(drive_target)
+                        removed_any = True
+                    elif drive_target.is_file():
+                        try:
+                            drive_target.unlink()
+                            removed_any = True
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            failed.append(f"{filename}: {exc}")
+            if removed_any:
                 deleted += 1
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                failed.append(f"{filename}: {exc}")
 
         clean_extend_tail(cfg, job)
         return {"ok": True, "deleted_files": deleted, "failed_files": failed}
@@ -508,11 +538,14 @@ def _refresh_jobs(cfg):
                     continue
                 finished = time.time()
                 miswired = check_image_wiring(entry, [{"comfy_name": n} for n in job.get("refs", [])])
-                job.update(image=saved_image(entry), finished=finished, status="done")
+                img_info = saved_image(entry)
+                job.update(image=img_info, finished=finished, status="done")
                 if st and st.get("started"):
                     job["elapsed"] = round(max(0.0, (st.get("finished") or finished) - st["started"]), 1)
                 if miswired:
                     job.update(status="error", error=miswired)
+                elif img_info:
+                    sync_comfy_output_to_drive(cfg, img_info)
                 continue
             if entry:
                 st = MONITOR.snapshot(prompt_id)
@@ -522,9 +555,12 @@ def _refresh_jobs(cfg):
                     job.update(status="error", error=execution_error(entry))
                     continue
                 finished = time.time()
-                job.update(video=saved_video(entry), finished=finished)
+                vid_info = saved_video(entry)
+                job.update(video=vid_info, finished=finished)
                 if st and st.get("started"):
                     job["elapsed"] = round(max(0.0, (st.get("finished") or finished) - st["started"]), 1)
+                if vid_info:
+                    sync_comfy_output_to_drive(cfg, vid_info)
                 if job.get("extend") and job["video"]:
                     job["status"] = "joining"
                     joining.append(dict(job))
@@ -596,12 +632,13 @@ def join_worker(cfg, job):
         else:
             orphan = update.get("full_video")
     if orphan:
+        if LOCAL_OUTPUTS is not None and LOCAL_OUTPUTS.is_dir():
+            local_orphan = safe_local_file(LOCAL_OUTPUTS, orphan)
+            if local_orphan is not None and local_orphan.is_file():
+                local_orphan.unlink(missing_ok=True)
         path = safe_local_file(OUTPUTS, orphan)
-        if path is not None and path.is_file():
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if path is not None:
+            unlink_on_drive(path)
 
 
 def recover_stale_jobs(cfg):

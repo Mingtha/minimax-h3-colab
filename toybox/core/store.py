@@ -1,11 +1,15 @@
 """Persistent paths, JSON storage and configuration."""
+import atexit
 import copy
 import json
+import logging
 import os
 import shutil
 import tempfile
 import threading
+import time
 import urllib.parse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,6 +28,22 @@ FOLDERS_PATH = LIBRARY / "folders.json"
 STATS_PATH = DATA / "stats.json"
 # API keys are kept apart from the settings, so settings can sync to Drive while keys stay local.
 SECRETS_PATH = Path(os.environ.get("H3TOYBOX_SECRETS") or DATA / "secrets.json")
+
+
+def _detect_local_cache():
+    explicit = (os.environ.get("H3TOYBOX_LOCAL_CACHE") or "").strip()
+    if explicit:
+        return Path(explicit)
+    if str(DATA.absolute()).startswith("/content/drive/"):
+        return Path("/content/h3toybox_cache")
+    return None
+
+
+# When DATA lives on Google Drive FUSE, mirror hot media/writes on local SSD and flush to Drive in the background.
+LOCAL_CACHE = _detect_local_cache()
+LOCAL_LIBRARY = (LOCAL_CACHE / "library") if LOCAL_CACHE else None
+LOCAL_OUTPUTS = (LOCAL_CACHE / "outputs") if LOCAL_CACHE else None
+DRIVE_OUTPUT_DIR = (DATA / "output") if LOCAL_CACHE else None
 PORT = int(os.environ.get("H3TOYBOX_PORT", 8190))
 FPS = 24
 JOIN_CRF = "14"
@@ -197,24 +217,156 @@ def load_json(path, default):
     return copy.deepcopy(default if value is _MISSING else value)
 
 
-def save_json(path, data):
+def _write_text_atomic(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp", mode="w", encoding="utf-8", delete=False,
+        ) as stream:
+            tmp = Path(stream.name)
+            stream.write(payload)
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _is_under_data(key):
+    data_key = _path_key(DATA)
+    return key == data_key or data_key in key.parents
+
+
+class _DriveSync:
+    """Ordered, coalescing background writer for Google Drive FUSE paths."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._queue = deque()
+        self._pending_json = {}
+        self._pending_ops = {}
+        self._inflight = 0
+        self._thread = None
+
+    def _ensure_started(self):
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._run, daemon=True, name="toybox-drive-sync")
+            self._thread.start()
+
+    def enqueue_json(self, key, payload):
+        with self._cond:
+            is_new = key not in self._pending_json
+            self._pending_json[key] = payload
+            if is_new:
+                self._queue.append(("json", key))
+            self._ensure_started()
+            self._cond.notify_all()
+
+    def enqueue_copy(self, src, dest):
+        src_p, dest_p = Path(src), Path(dest)
+        with self._cond:
+            is_new = dest_p not in self._pending_ops
+            self._pending_ops[dest_p] = ("copy", src_p)
+            if is_new:
+                self._queue.append(("op", dest_p))
+            self._ensure_started()
+            self._cond.notify_all()
+
+    def enqueue_unlink(self, dest):
+        dest_p = Path(dest)
+        with self._cond:
+            is_new = dest_p not in self._pending_ops
+            self._pending_ops[dest_p] = ("unlink", None)
+            if is_new:
+                self._queue.append(("op", dest_p))
+            self._ensure_started()
+            self._cond.notify_all()
+
+    def flush(self, timeout=30.0):
+        deadline = None if timeout is None else (time.monotonic() + timeout)
+        with self._cond:
+            while self._pending_json or self._pending_ops or self._inflight:
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                if remaining == 0.0:
+                    return False
+                self._cond.wait(remaining)
+            return True
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while not self._queue:
+                    self._cond.wait()
+                kind, target = self._queue.popleft()
+                if kind == "json":
+                    payload = self._pending_json.pop(target, None)
+                    if payload is None:
+                        continue
+                    op = ("json", payload)
+                else:
+                    op = self._pending_ops.pop(target, None)
+                    if op is None:
+                        continue
+                self._inflight += 1
+            try:
+                if op[0] == "json":
+                    _write_text_atomic(target, op[1])
+                elif op[0] == "copy":
+                    src_p = op[1]
+                    if src_p.is_file():
+                        atomic_copy_file(src_p, target)
+                elif op[0] == "unlink":
+                    target.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                logging.exception("Background Drive sync failed for %s", target)
+            finally:
+                with self._cond:
+                    self._inflight -= 1
+                    if not self._pending_json and not self._pending_ops and self._inflight == 0:
+                        self._cond.notify_all()
+
+
+_DRIVE_SYNC = _DriveSync()
+atexit.register(_DRIVE_SYNC.flush)
+
+
+def flush_drive_sync(timeout=30.0):
+    return _DRIVE_SYNC.flush(timeout=timeout)
+
+
+def sync_file_to_drive(src, dest):
+    if LOCAL_CACHE is not None:
+        _DRIVE_SYNC.enqueue_copy(src, dest)
+    else:
+        atomic_copy_file(src, dest)
+
+
+def unlink_on_drive(dest):
+    if LOCAL_CACHE is not None:
+        _DRIVE_SYNC.enqueue_unlink(dest)
+    else:
+        Path(dest).unlink(missing_ok=True)
+
+
+def save_json(path, data, *, sync=False):
     path = Path(path)
     key = _path_key(path)
+    snapshot = copy.deepcopy(data)
+    payload = json.dumps(snapshot, ensure_ascii=False, indent=1)
+    if LOCAL_CACHE is not None and not sync and _is_under_data(key):
+        with _path_lock(key):
+            with _CACHE_LOCK:
+                _JSON_CACHE[key] = snapshot
+            _DRIVE_SYNC.enqueue_json(key, payload)
+        return
+    if LOCAL_CACHE is not None and _is_under_data(key):
+        _DRIVE_SYNC.flush()
     with _path_lock(key):
-        snapshot = copy.deepcopy(data)
-        payload = json.dumps(snapshot, ensure_ascii=False, indent=1)
-        tmp = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp", mode="w", encoding="utf-8", delete=False,
-            ) as stream:
-                tmp = Path(stream.name)
-                stream.write(payload)
-            os.replace(tmp, path)
-        except BaseException:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-            raise
+        _write_text_atomic(path, payload)
         with _CACHE_LOCK:
             _JSON_CACHE[key] = snapshot
 
@@ -222,6 +374,8 @@ def save_json(path, data):
 def invalidate_cache(path=None):
     """Discard cached JSON so the next read observes external changes."""
     global _CACHE_GENERATION
+    if LOCAL_CACHE is not None:
+        _DRIVE_SYNC.flush()
     if path is None:
         with _CACHE_LOCK:
             _JSON_CACHE.clear()
@@ -348,10 +502,10 @@ def save_config(new):
         _normalize_config(stored)
         for a, b in API_KEYS:  # ensure API keys stay in secrets.json only
             stored.get(a, {}).get(b, {}).pop("api_key", None)
-        save_json(CONFIG_PATH, stored)
+        save_json(CONFIG_PATH, stored, sync=True)
         if secrets or SECRETS_PATH.exists():
             SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            save_json(SECRETS_PATH, secrets)
+            save_json(SECRETS_PATH, secrets, sync=True)
 
 
 def comfy_input_dir(cfg, required=False):
@@ -399,11 +553,91 @@ def safe_local_file(base, *parts):
 def local_comfy_output(cfg, fileinfo):
     if not isinstance(fileinfo, dict) or fileinfo.get("type", "output") != "output":
         return None
+    subfolder = str(fileinfo.get("subfolder") or "")
+    filename = str(fileinfo.get("filename") or "")
+    for base in (comfy_output_dir(cfg), DRIVE_OUTPUT_DIR):
+        if base is None or not base.is_dir():
+            continue
+        path = safe_local_file(base, subfolder, filename)
+        if path is not None and path.is_file():
+            return path
+    return None
+
+
+def sync_comfy_output_to_drive(cfg, fileinfo):
+    """Archive a newly generated ComfyUI output from local SSD to Drive DATA/output asynchronously."""
+    if DRIVE_OUTPUT_DIR is None or not isinstance(fileinfo, dict) or fileinfo.get("type", "output") != "output":
+        return
     out_dir = comfy_output_dir(cfg)
-    if out_dir is None:
+    if out_dir is None or out_dir.resolve() == DRIVE_OUTPUT_DIR.resolve():
+        return
+    DRIVE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    subfolder = str(fileinfo.get("subfolder") or "")
+    filename = str(fileinfo.get("filename") or "")
+    src = safe_local_file(out_dir, subfolder, filename)
+    dest = safe_local_file(DRIVE_OUTPUT_DIR, subfolder, filename)
+    if src is not None and dest is not None and src.is_file():
+        sync_file_to_drive(src, dest)
+
+
+def resolve_library_file(cfg, filename, *, cache_thumb=False):
+    """Look up a library asset/thumbnail on local SSD first, falling back to Google Drive LIBRARY."""
+    if not filename:
         return None
-    path = safe_local_file(out_dir, str(fileinfo.get("subfolder") or ""), str(fileinfo.get("filename") or ""))
-    return path if path is not None and path.is_file() else None
+    if LOCAL_LIBRARY is not None:
+        LOCAL_LIBRARY.mkdir(parents=True, exist_ok=True)
+        cached = safe_local_file(LOCAL_LIBRARY, filename)
+        if cached is not None and cached.is_file():
+            return cached
+    if cfg is not None and not str(filename).endswith("_thumb.jpg"):
+        inp = comfy_input_dir(cfg)
+        if inp is not None:
+            comfy_copy = safe_local_file(inp, f"h3fe_{filename}")
+            if comfy_copy is not None and comfy_copy.is_file():
+                return comfy_copy
+    drive_file = safe_local_file(LIBRARY, filename)
+    if drive_file is None or not drive_file.is_file():
+        return None
+    if cache_thumb and LOCAL_LIBRARY is not None and str(filename).endswith("_thumb.jpg"):
+        cached = safe_local_file(LOCAL_LIBRARY, filename)
+        if cached is not None:
+            try:
+                atomic_copy_file(drive_file, cached)
+                return cached
+            except OSError:
+                pass
+    return drive_file
+
+
+def resolve_output_file(filename):
+    """Look up an extended full video on local SSD first, falling back to Google Drive OUTPUTS."""
+    if not filename:
+        return None
+    if LOCAL_OUTPUTS is not None:
+        LOCAL_OUTPUTS.mkdir(parents=True, exist_ok=True)
+        cached = safe_local_file(LOCAL_OUTPUTS, filename)
+        if cached is not None and cached.is_file():
+            return cached
+    drive_file = safe_local_file(OUTPUTS, filename)
+    return drive_file if drive_file is not None and drive_file.is_file() else None
+
+
+def ensure_comfy_input(cfg, item):
+    """Ensure a library item's copy exists in ComfyUI's local input directory before job submission."""
+    if not isinstance(item, dict) or not item.get("comfy_name") or not item.get("file"):
+        return
+    inp = comfy_input_dir(cfg)
+    if inp is None:
+        return
+    dest = safe_local_file(inp, item["comfy_name"])
+    if dest is None or dest.is_file():
+        return
+    src = safe_local_file(LIBRARY, item["file"])
+    if src is None or not src.is_file():
+        return
+    with _path_lock(_path_key(dest)):
+        if not dest.is_file():
+            atomic_copy_file(src, dest)
 
 
 def atomic_copy_file(src, dest, *, chunk_size=1024 * 1024):
@@ -424,23 +658,32 @@ def atomic_copy_file(src, dest, *, chunk_size=1024 * 1024):
 
 
 def restore_inputs(cfg):
-    """Library assets also live in ComfyUI's input folder. A fresh runtime (or a new ComfyUI) starts with
-    that folder empty while the library on Drive is intact, so put the copies back before the first job."""
+    """Restore library assets into ComfyUI's local input folder and warm local thumbnail cache."""
     inp = comfy_input_dir(cfg)
-    if inp is None:
-        return 0
+    if LOCAL_LIBRARY is not None:
+        LOCAL_LIBRARY.mkdir(parents=True, exist_ok=True)
     pending = []
     for item in load_json(LIBRARY / "library.json", []):
-        dest = safe_local_file(inp, item["comfy_name"])
-        src = safe_local_file(LIBRARY, item["file"])
-        if dest is not None and src is not None and not dest.exists() and src.is_file():
-            pending.append((src, dest))
+        if LOCAL_LIBRARY is not None and item.get("thumb"):
+            t_dest = safe_local_file(LOCAL_LIBRARY, item["thumb"])
+            t_src = safe_local_file(LIBRARY, item["thumb"])
+            if t_dest is not None and t_src is not None and not t_dest.exists() and t_src.is_file():
+                pending.append((t_src, t_dest))
+        if inp is not None:
+            dest = safe_local_file(inp, item["comfy_name"])
+            src = safe_local_file(LIBRARY, item["file"])
+            if dest is not None and src is not None and not dest.exists() and src.is_file():
+                pending.append((src, dest))
     if not pending:
         return 0
 
     def copy_one(pair):
-        atomic_copy_file(*pair)
-        return 1
+        src, dest = pair
+        with _path_lock(_path_key(dest)):
+            if not dest.exists() and src.is_file():
+                atomic_copy_file(src, dest)
+                return 1
+        return 0
 
     if len(pending) == 1:
         return copy_one(pending[0])

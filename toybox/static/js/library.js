@@ -1,4 +1,4 @@
-import { $, state, api, toast, esc, assetById, thumbStyle, KIND_LABEL, KIND_ICON, PICTURE_TRAY } from "./state.js";
+import { $, state, api, uploadWithProgress, toast, esc, assetById, thumbStyle, KIND_LABEL, KIND_ICON, PICTURE_TRAY } from "./state.js";
 
 export async function loadLibrary({ renderTray, renderSlots }) {
   [state.library, state.folders] = await Promise.all([api("api/library"), api("api/folders")]);
@@ -110,17 +110,55 @@ async function uploadFiles(files, folder) {
   if (!files.length) return;
   const failures = [];
   const status = $("#uploadStatus");
+  const totalBytes = files.reduce((sum, f) => sum + Math.max(1, f.size || 0), 0);
+  const loadedBytes = new Array(files.length).fill(0);
+  let finished = 0;
+  let nextIndex = 0;
   status.hidden = false;
-  for (const [index, f] of files.entries()) {
-    try {
-      status.textContent = `上传中 ${index + 1} / ${files.length}：${f.name}`;
-      const item = await api("api/upload", f, { "X-Filename": encodeURIComponent(f.name), "X-Folder": folder || "",
-        "Content-Type": "application/octet-stream" });
-      state.library.unshift(item);
-    } catch (e) {
-      failures.push(`${f.name}：${e.message}`);
+
+  const updateStatus = currentName => {
+    const doneBytes = loadedBytes.reduce((sum, n) => sum + n, 0);
+    const pct = Math.min(99, Math.round((doneBytes / totalBytes) * 100));
+    const suffix = files.length === 1 && currentName ? `：${currentName}` : "";
+    status.textContent = `上传中 ${Math.min(finished + 1, files.length)} / ${files.length}（${pct}%）${suffix}`;
+  };
+
+  updateStatus(files[0].name);
+
+  async function worker() {
+    while (nextIndex < files.length) {
+      const idx = nextIndex++;
+      const f = files[idx];
+      const fTotal = Math.max(1, f.size || 0);
+      try {
+        const item = await uploadWithProgress(
+          "api/upload",
+          f,
+          {
+            "X-Filename": encodeURIComponent(f.name),
+            "X-Folder": folder || "",
+            "Content-Type": "application/octet-stream",
+          },
+          (loaded, total) => {
+            loadedBytes[idx] = total > 0 ? Math.min(fTotal, Math.round((loaded / total) * fTotal)) : loaded;
+            updateStatus(f.name);
+          },
+        );
+        loadedBytes[idx] = fTotal;
+        state.library.unshift(item);
+        renderLibrary();
+      } catch (e) {
+        loadedBytes[idx] = fTotal;
+        failures.push(`${f.name}：${e.message}`);
+      } finally {
+        finished += 1;
+        updateStatus(f.name);
+      }
     }
   }
+
+  const concurrency = Math.min(3, files.length);
+  await Promise.all(Array.from({ length: concurrency }, worker));
   status.hidden = true;
   status.textContent = "";
   renderLibrary();
