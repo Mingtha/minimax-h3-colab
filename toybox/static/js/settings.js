@@ -132,6 +132,12 @@ async function refreshModels(force = false) {
   }
 }
 
+function syncSparseControls() {
+  const off = $("#cfgSparse").value === "off";
+  $("#cfgSparseMethod").disabled = off;
+  $("#cfgSparseRefs").disabled = off;
+}
+
 function openSettings(provider) {
   const dialog = $("#settings");
   if (!state.config || dialog.open || $("#saveSettings").disabled) return;
@@ -140,6 +146,7 @@ function openSettings(provider) {
   $("#cfgSparse").value = c.sparse_attention;
   $("#cfgSparseMethod").value = c.sparse_method || "spark-attn";
   $("#cfgSparseRefs").value = c.sparse_refs || "auto";
+  syncSparseControls();
   $("#cfgForecastCache").value = c.forecast_cache || "auto";
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
@@ -252,6 +259,7 @@ export function bindSettings() {
   });
   for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
   $("#fastMode").addEventListener("change", () => { updateFastHint(); savePrefs(); });
+  $("#cfgSparse").addEventListener("change", syncSparseControls);
   $("#cfgUnet").addEventListener("change", renderModelSettings);
   $("#openSettings").addEventListener("click", () => openSettings());
   $("#activeModel").addEventListener("click", () => openSettings());

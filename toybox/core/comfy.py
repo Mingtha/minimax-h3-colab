@@ -174,12 +174,14 @@ class Monitor(threading.Thread):
         return event.wait(timeout)
 
     def _prune_state_locked(self):
-        if len(self.state) <= self._max_state:
-            return
-        done_pids = [pid for pid, st in self.state.items() if st.get("done")]
-        for pid in done_pids[:len(self.state) - self._max_state]:
-            self.state.pop(pid, None)
-            self._done_events.pop(pid, None)
+        if len(self.state) > self._max_state:
+            done_pids = [pid for pid, st in self.state.items() if st.get("done")]
+            for pid in done_pids[:len(self.state) - self._max_state]:
+                self.state.pop(pid, None)
+                self._done_events.pop(pid, None)
+        if len(self._done_events) > self._max_state:
+            for pid in [pid for pid in self._done_events if pid not in self.state]:
+                self._done_events.pop(pid, None)
 
     def run(self):
         while True:

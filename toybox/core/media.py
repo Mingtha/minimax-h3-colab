@@ -14,38 +14,11 @@ from PIL import Image, ImageOps
 from .comfy import comfy_download
 from .store import (
     AUDIO_EXT, FOLDERS_PATH, FPS, IMAGE_EXT, JOBS_PATH, JOIN_CRF, LIBRARY, OUTPUTS, VIDEO_EXT,
-    comfy_input_dir, comfy_output_dir, load_json, safe_local_file, save_json,
+    atomic_copy_file, comfy_input_dir, load_json, local_comfy_output, safe_local_file, save_json,
 )
 
 
 LIBRARY_LOCK = threading.Lock()
-
-
-def local_comfy_output(cfg, fileinfo):
-    if not isinstance(fileinfo, dict) or fileinfo.get("type", "output") != "output":
-        return None
-    out_dir = comfy_output_dir(cfg)
-    if out_dir is None:
-        return None
-    path = safe_local_file(out_dir, str(fileinfo.get("subfolder") or ""), str(fileinfo.get("filename") or ""))
-    return path if path is not None and path.is_file() else None
-
-
-def atomic_copy_file(src, dest):
-    """Copy src to dest atomically via a temp file in dest.parent (safe across SSD <-> Drive FUSE)."""
-    dest = Path(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.stem}-", suffix=".tmp", delete=False) as out:
-            tmp = Path(out.name)
-            with Path(src).open("rb") as inp:
-                shutil.copyfileobj(inp, out, UPLOAD_CHUNK_BYTES)
-        tmp.replace(dest)
-    except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        raise
 
 
 def library_index():

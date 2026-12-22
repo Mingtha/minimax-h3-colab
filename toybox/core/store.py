@@ -287,19 +287,26 @@ def _normalize_agent_max(cfg):
     agent["max_seconds"] = max(30, min(180, seconds))
 
 
+_CONFIG_ENUMS = {
+    "sparse_attention": (SPARSE_ATTENTION_MODES, "fast"),
+    "sparse_method": (SPARSE_METHODS, "spark-attn"),
+    "sparse_refs": (SPARSE_REFS_MODES, "auto"),
+    "forecast_cache": (FORECAST_CACHE_MODES, "auto"),
+}
+
+
+def _normalize_config(cfg):
+    _normalize_agent_max(cfg)
+    for key, (allowed, default) in _CONFIG_ENUMS.items():
+        if cfg.get(key) not in allowed:
+            cfg[key] = default
+
+
 def load_config():
     with _CONFIG_LOCK:
         saved = load_json(CONFIG_PATH, {})
         cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
-        _normalize_agent_max(cfg)
-        if cfg.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
-            cfg["sparse_attention"] = "fast"
-        if cfg.get("sparse_method") not in SPARSE_METHODS:
-            cfg["sparse_method"] = "spark-attn"
-        if cfg.get("sparse_refs") not in SPARSE_REFS_MODES:
-            cfg["sparse_refs"] = "auto"
-        if cfg.get("forecast_cache") not in FORECAST_CACHE_MODES:
-            cfg["forecast_cache"] = "auto"
+        _normalize_config(cfg)
         secrets = load_json(SECRETS_PATH, {})
         for a, b in API_KEYS:
             if secrets.get(b):
@@ -335,16 +342,8 @@ def save_config(new):
             if key:
                 secrets[b] = key
         stored = deep_merge(load_json(CONFIG_PATH, {}), new)
-        _normalize_agent_max(stored)
-        if stored.get("sparse_attention") not in SPARSE_ATTENTION_MODES:
-            stored["sparse_attention"] = "fast"
-        if stored.get("sparse_method") not in SPARSE_METHODS:
-            stored["sparse_method"] = "spark-attn"
-        if stored.get("sparse_refs") not in SPARSE_REFS_MODES:
-            stored["sparse_refs"] = "auto"
-        if stored.get("forecast_cache") not in FORECAST_CACHE_MODES:
-            stored["forecast_cache"] = "auto"
-        for a, b in API_KEYS:  # keys written by older versions into config.json
+        _normalize_config(stored)
+        for a, b in API_KEYS:  # ensure API keys stay in secrets.json only
             stored.get(a, {}).get(b, {}).pop("api_key", None)
         save_json(CONFIG_PATH, stored)
         if secrets or SECRETS_PATH.exists():
@@ -394,6 +393,33 @@ def safe_local_file(base, *parts):
     return candidate
 
 
+def local_comfy_output(cfg, fileinfo):
+    if not isinstance(fileinfo, dict) or fileinfo.get("type", "output") != "output":
+        return None
+    out_dir = comfy_output_dir(cfg)
+    if out_dir is None:
+        return None
+    path = safe_local_file(out_dir, str(fileinfo.get("subfolder") or ""), str(fileinfo.get("filename") or ""))
+    return path if path is not None and path.is_file() else None
+
+
+def atomic_copy_file(src, dest, *, chunk_size=1024 * 1024):
+    """Copy src to dest atomically via a temp file in dest.parent (safe across SSD <-> Drive FUSE)."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.stem}-", suffix=".tmp", delete=False) as out:
+            tmp = Path(out.name)
+            with Path(src).open("rb") as reader:
+                shutil.copyfileobj(reader, out, chunk_size)
+        tmp.replace(dest)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def restore_inputs(cfg):
     """Library assets also live in ComfyUI's input folder. A fresh runtime (or a new ComfyUI) starts with
     that folder empty while the library on Drive is intact, so put the copies back before the first job."""
@@ -410,19 +436,8 @@ def restore_inputs(cfg):
         return 0
 
     def copy_one(pair):
-        src, dest = pair
-        tmp = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.stem}-", suffix=".tmp", delete=False) as out:
-                tmp = Path(out.name)
-                with src.open("rb") as reader:
-                    shutil.copyfileobj(reader, out, 1024 * 1024)
-            tmp.replace(dest)
-            return 1
-        except BaseException:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-            raise
+        atomic_copy_file(*pair)
+        return 1
 
     if len(pending) == 1:
         return copy_one(pending[0])

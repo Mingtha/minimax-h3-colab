@@ -141,6 +141,7 @@ function renderJobs() {
   const empty = list.querySelector(":scope > .hint");
   if (state.jobs.length && empty) empty.remove();
   const order = [];
+  const lazyVideos = [];
   let doneVideos = 0;
   for (const j of state.jobs) {
     const isDoneVideo = j.status === "done" && j.mode !== "image" && Boolean(j.video || j.full_video);
@@ -187,7 +188,7 @@ function renderJobs() {
     const videoEl = $("video", card);
     if (videoEl) {
       if (eagerVideo) videoEl.preload = "metadata";
-      else if (videoPreloadObserver) videoPreloadObserver.observe(videoEl);
+      else lazyVideos.push(videoEl);
     }
     order.push(card);
   }
@@ -204,6 +205,9 @@ function renderJobs() {
     const atPosition = list.children[index];
     if (atPosition !== card) list.insertBefore(card, atPosition || null);
   });
+  if (videoPreloadObserver) {
+    for (const videoEl of lazyVideos) videoPreloadObserver.observe(videoEl);
+  }
   filterJobs();
 }
 function schedulePoll(active) {

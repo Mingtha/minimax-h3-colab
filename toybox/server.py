@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def proxy_view(self, cfg, query, head_only):
         params = dict(urllib.parse.parse_qsl(query))
-        local_path = media.local_comfy_output(cfg, params)
+        local_path = store.local_comfy_output(cfg, params)
         if local_path is not None:
             return self.send_file(local_path, head_only)
         q = urllib.parse.urlencode(params)

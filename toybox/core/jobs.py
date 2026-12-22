@@ -13,11 +13,11 @@ from .comfy import (
     MONITOR, cancel_prompt, comfy, comfy_download, execution_error, free_comfy_memory, history_entry, prepare_comfy_mode,
     queue_prompt,
 )
-from .media import asset, atomic_copy_file, conform, join_clips, local_comfy_output
+from .media import asset, conform, join_clips
 from .rewriter import raw_prompt, rewrite, rewrite_image_prompt
 from .store import (
-    DEFAULT_STATS, JOBS_PATH, LIBRARY, OUTPUTS, STATS_PATH, comfy_input_dir, comfy_output_dir,
-    load_config, load_json, safe_local_file, save_json,
+    DEFAULT_STATS, JOBS_PATH, LIBRARY, OUTPUTS, STATS_PATH, atomic_copy_file, comfy_input_dir, comfy_output_dir,
+    load_config, load_json, local_comfy_output, safe_local_file, save_json,
 )
 from .workflows import (
     N_SAMPLER, N_SCHED, N_UNET, build_generate, check_image_wiring, collect, dims, estimate,
@@ -37,9 +37,10 @@ REWRITE_DISPATCHER_LOCK = threading.Lock()
 _REWRITE_DISPATCHER = None
 
 
-def notify_jobs_changed():
+def notify_jobs_changed(*, wake_refresher=True):
     global _JOB_STATE_SEQ
-    JOBS_CHANGED.set()
+    if wake_refresher:
+        JOBS_CHANGED.set()
     with _JOB_STATE_COND:
         _JOB_STATE_SEQ += 1
         _JOB_STATE_COND.notify_all()
@@ -543,7 +544,7 @@ def _refresh_jobs(cfg):
                 ids = {job["id"] for job in stored}
                 if ids.intersection(changed):
                     save_json(JOBS_PATH, [changed.get(job["id"], job) for job in stored])
-            notify_jobs_changed()
+            notify_jobs_changed(wake_refresher=False)
             for job in joining:
                 if job["id"] in ids:
                     threading.Thread(target=join_worker, args=(cfg, job), daemon=True).start()

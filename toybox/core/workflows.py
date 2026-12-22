@@ -329,7 +329,7 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     return wf, wf[N_SAMPLER]["inputs"]["seed"]
 
 
-def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None):
+def _apply_lora_modifiers(wf, cfg, unet_name, task, req):
     if not needs_turbo_lora(unet_name) and N_TURBO_LORA in wf:
         bypass(wf, N_TURBO_LORA)
     if task != "Ref2VA" and N_REF2VA_LORA in wf:
@@ -348,45 +348,54 @@ def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None):
             node = wf[node_id]
             node["inputs"]["strength_model"] = round(node["inputs"]["strength_model"] * mult, 4)
 
+
+def _apply_sparse_attention(wf, cfg, req, chosen):
+    if N_SPARSE_ATTN not in wf:
+        return
     mode = cfg.get("sparse_attention", "fast")
     fast = bool(req.get("fast", True))
-    if (mode == "off" or (mode == "fast" and not fast)) and N_SPARSE_ATTN in wf:
+    if mode == "off" or (mode == "fast" and not fast):
         bypass(wf, N_SPARSE_ATTN)
-    elif N_SPARSE_ATTN in wf:
-        sp = wf[N_SPARSE_ATTN]["inputs"]
-        if cfg.get("sparse_method", "spark-attn") == "spark-attn":
-            sp["selection"] = "spark-attn"
-            sp.pop("selection.tau", None)
-            sp["selection.keep_percent"] = 20.0
-        else:
-            sp["selection"] = "sol-attn"
-            sp.pop("selection.keep_percent", None)
-            sp["selection.tau"] = 1.3
-        chosen = chosen or {}
-        heavy_refs = bool(chosen.get("video")) or len(chosen.get("image") or ()) >= 2
-        sp["sink_conditioning"] = (
-            "text_and_audio" if cfg.get("sparse_refs", "auto") == "auto" and heavy_refs else "exact_kv_and_rows"
-        )
+        return
+    sp = wf[N_SPARSE_ATTN]["inputs"]
+    if cfg.get("sparse_method", "spark-attn") == "spark-attn":
+        sp["selection"] = "spark-attn"
+        sp.pop("selection.tau", None)
+        sp["selection.keep_percent"] = 20.0
+    else:
+        sp["selection"] = "sol-attn"
+        sp.pop("selection.keep_percent", None)
+        sp["selection.tau"] = 1.3
+    chosen = chosen or {}
+    heavy_refs = bool(chosen.get("video")) or len(chosen.get("image") or ()) >= 2
+    sp["sink_conditioning"] = (
+        "text_and_audio" if cfg.get("sparse_refs", "auto") == "auto" and heavy_refs else "exact_kv_and_rows"
+    )
 
+
+def _insert_model_wrapper(wf, node_id, class_type, inputs):
+    model_ref = wf[N_SAMPLER]["inputs"]["model"]
+    wf[node_id] = {"class_type": class_type, "inputs": {"model": model_ref, **inputs}}
+    wf[N_SAMPLER]["inputs"]["model"] = [node_id, 0]
+    if N_SCHED in wf and wf[N_SCHED]["inputs"].get("model") == model_ref:
+        wf[N_SCHED]["inputs"]["model"] = [node_id, 0]
+
+
+def _apply_forecast_cache(wf, cfg, unet_name):
+    total_steps = int(wf[N_SCHED]["inputs"].get("steps", 8)) if N_SCHED in wf else 8
+    fc_mode = cfg.get("forecast_cache", "auto")
+    if fc_mode == "on" or (fc_mode == "auto" and not is_accelerated_unet(unet_name) and total_steps >= 12):
+        _insert_model_wrapper(wf, N_FORECAST, "ForecastCache", {
+            "reuse_threshold": 0.2, "start_percent": 0.15, "end_percent": 0.9, "max_skip": 2,
+        })
+
+
+def apply_workflow_modifiers(wf, cfg, unet_name, task, req, *, chosen=None):
+    _apply_lora_modifiers(wf, cfg, unet_name, task, req)
+    _apply_sparse_attention(wf, cfg, req, chosen)
     if N_SAMPLER in wf:
         wf[N_SAMPLER]["inputs"]["upscaler_unload"] = not bool(cfg.get("keep_upscaler_loaded", False))
-        total_steps = int(wf[N_SCHED]["inputs"].get("steps", 8)) if N_SCHED in wf else 8
-        fc_mode = cfg.get("forecast_cache", "auto")
-        if fc_mode == "on" or (fc_mode == "auto" and not is_accelerated_unet(unet_name) and total_steps >= 12):
-            model_ref = wf[N_SAMPLER]["inputs"]["model"]
-            wf[N_FORECAST] = {
-                "class_type": "ForecastCache",
-                "inputs": {
-                    "model": model_ref,
-                    "reuse_threshold": 0.2,
-                    "start_percent": 0.15,
-                    "end_percent": 0.9,
-                    "max_skip": 2,
-                },
-            }
-            wf[N_SAMPLER]["inputs"]["model"] = [N_FORECAST, 0]
-            if N_SCHED in wf and wf[N_SCHED]["inputs"].get("model") == model_ref:
-                wf[N_SCHED]["inputs"]["model"] = [N_FORECAST, 0]
+        _apply_forecast_cache(wf, cfg, unet_name)
 
 
 def image_dims(aspect, size_key, refs):
