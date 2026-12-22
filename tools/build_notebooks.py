@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-13"
-NOTEBOOK_RELEASE_NOTE = "还原原版 Sol-Attn 与参考图全精确注意力（消除画面发虚）、跨运行时唯一文件名、Google Drive 本地 SSD 加速 + 云同步状态、aria2c 下载、默认 G4 GPU"
+NOTEBOOK_VERSION = "v2026.12.22-14"
+NOTEBOOK_RELEASE_NOTE = "100% 无损精度加速（仅无损 --fast 子项、移除有损 SageAttention/Spark-Attn）、跨运行时唯一文件名、Google Drive 本地 SSD 加速 + 云同步状态、aria2c 下载、默认 G4 GPU"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -194,36 +194,31 @@ def _h3_hw_profile():
             'cc_major': capability[0] if capability else 0}
 
 def _h3_comfy_flags(comfy_dir, hw):
-    base_flags = ['--listen', '127.0.0.1', '--port', '8188']
-    accel_flags, labels = [], []
+    base_flags, base_labels = ['--listen', '127.0.0.1', '--port', '8188'], []
+    accel_flags, accel_labels = [], []
     if hw['vram_gib'] >= 64:
         base_flags.append('--highvram')
-        labels.append('--highvram')
+        base_labels.append('--highvram')
     # --cache-ram <active> <inactive> 是剩余可用内存下限（headroom），数值越小保留缓存越多。
     # A100（≥100 GiB RAM）留 6/10 GiB 充分缓存；L4（~53 GiB RAM）留 10/16 GiB 防 OOM。
     cache = ['6', '10'] if hw['ram_gib'] >= 100 else ['10', '16']
     base_flags.extend(['--cache-ram', *cache])
-    labels.append(f"--cache-ram {' '.join(cache)}")
+    base_labels.append(f"--cache-ram {' '.join(cache)}")
     if hw['cc_major'] >= 8:
         try:
             cli_args = (comfy_dir / 'comfy/cli_args.py').read_text(errors='ignore')
         except OSError:
             cli_args = ''
+        # 仅开启无损 --fast 子项，避开可能影响精度的 fp16_accumulation / fp8_matrix_mult。
         if re.search(r'--fast(?![\w-])', cli_args):
-            accel_flags.append('--fast')
-            labels.append('--fast')
-        if '--use-sage-attention' in cli_args:
-            try:
-                import sageattention
-                if hasattr(sageattention, 'sageattn'):
-                    accel_flags.append('--use-sage-attention')
-                    labels.append('SageAttention')
-            except Exception:
-                pass
-    return base_flags, accel_flags, labels
+            lossless = [opt for opt in ('cublas_ops', 'autotune', 'diffusion_graphs') if opt in cli_args]
+            if lossless:
+                accel_flags.extend(['--fast', *lossless])
+                accel_labels.append('--fast(无损)')
+    return base_flags, accel_flags, base_labels, accel_labels
 
 def _h3_start_comfy(comfy_dir, extra_args, hw):
-    base_flags, accel_flags, labels = _h3_comfy_flags(comfy_dir, hw)
+    base_flags, accel_flags, base_labels, accel_labels = _h3_comfy_flags(comfy_dir, hw)
     log = '/content/comfyui.log'
 
     def start(flags):
@@ -239,12 +234,12 @@ def _h3_start_comfy(comfy_dir, extra_args, hw):
         return proc
 
     try:
-        return start(accel_flags), labels
+        return start(accel_flags), [*base_labels, *accel_labels]
     except Exception as exc:
         if not accel_flags:
             raise
         print(f'ComfyUI 加速启动失败，使用基础参数重试：{exc}')
-    return start([]), labels[:-len(accel_flags)]
+    return start([]), list(base_labels)
 '''
 
 MODEL_FORM = """MODEL_PRESET = %s  #@param %s
@@ -479,16 +474,6 @@ if not cuda_version.startswith('13'):
     raise RuntimeError('ComfyUI 需要 CUDA 13 版 PyTorch')
 if REUSE_ENV:
     _h3_installed_env = env_key
-if CAPABILITY[0] >= 8:
-    try:
-        if importlib.util.find_spec('sageattention') is None:
-            sage_args = ['install', '-q', '--no-deps', 'sageattention==1.0.6']
-            uv_bin = shutil.which('uv')
-            sage_cmd = ([uv_bin, 'pip', *sage_args, '--python', sys.executable]
-                        if uv_bin else [sys.executable, '-m', 'pip', *sage_args])
-            subprocess.run(sage_cmd, check=True, capture_output=True)
-    except Exception as exc:
-        print(f'SageAttention 安装失败，继续部署（{type(exc).__name__}）')
 _h3_render('环境就绪', _h3_grid([
     ('显卡与算力', f'{GPU_NAME} / {CAPABILITY[0]}.{CAPABILITY[1]}'),
     ('显存与驱动', f'{torch.cuda.get_device_properties(0).total_memory / 2**30:.1f} GiB / {DRIVER}'),
