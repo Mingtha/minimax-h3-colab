@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-6"
-NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、HF_TOKEN 表单直填并自动记忆到云端硬盘、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放与前端懒加载"
+NOTEBOOK_VERSION = "v2026.12.22-7"
+NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、aria2c 16 连接大文件直连加速与平滑速率统计、HF_TOKEN 云端硬盘记忆、Spark-Attn 与本地直出播放"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -538,10 +538,112 @@ FIX.mkdir(parents=True, exist_ok=True)
 (FIX / '__init__.py').write_text(''' + repr(FIX_SRC) + ", encoding='utf-8')\n")
 
 DOWNLOAD_HELPERS = r'''
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
-import importlib.util, inspect, logging, os, shutil, subprocess, sys, tempfile, threading, time, warnings
+import importlib.util, inspect, logging, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, warnings
 from pathlib import Path
 from uuid import uuid4
+
+_H3_ARIA2_PROGRESS = re.compile(r'\[#[0-9a-f]+\s+(\d+)B?/(\d+)B\(')
+
+def _h3_ensure_aria2():
+    aria2 = shutil.which('aria2c')
+    if aria2:
+        return aria2
+    apt = shutil.which('apt-get')
+    if not apt:
+        return None
+    try:
+        subprocess.run([apt, 'update', '-qq'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([apt, 'install', '-qq', '-y', 'aria2'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return shutil.which('aria2c')
+
+def _h3_resolve_hf_url(repo, name, token=''):
+    quoted = '/'.join(urllib.parse.quote(part, safe='') for part in name.split('/'))
+    url = f'https://huggingface.co/{repo}/resolve/main/{quoted}'
+    base_host = urllib.parse.urlparse(url).netloc
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    size = 0
+    for _ in range(4):
+        headers = {'User-Agent': 'h3-toybox/1.0'}
+        if token and urllib.parse.urlparse(url).netloc == base_host:
+            headers['Authorization'] = f'Bearer {token}'
+        req = urllib.request.Request(url, headers=headers, method='HEAD')
+        try:
+            with opener.open(req, timeout=20) as resp:
+                raw_size = resp.headers.get('Content-Length') or '0'
+                if raw_size.isdigit() and int(raw_size) > 0:
+                    size = int(raw_size)
+                return url, headers, size
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308) and exc.headers.get('Location'):
+                raw_size = exc.headers.get('X-Linked-Size') or '0'
+                if raw_size.isdigit() and int(raw_size) > 0:
+                    size = int(raw_size)
+                loc = urllib.parse.urljoin(url, exc.headers['Location'])
+                if urllib.parse.urlparse(loc).netloc != base_host:
+                    return loc, {'User-Agent': 'h3-toybox/1.0'}, size
+                url = loc
+                continue
+            raise
+    return url, {'User-Agent': 'h3-toybox/1.0'}, size
+
+def _h3_aria2_download(aria2_bin, repo, name, target, *, connections=16, on_progress=None):
+    token = os.environ.get('HF_TOKEN', '').strip()
+    dl_url, dl_headers, expected_size = _h3_resolve_hf_url(repo, name, token=token)
+    if expected_size > 0 and on_progress is not None:
+        on_progress(0, expected_size)
+    part = target.parent / f'.h3-dl-{target.name}'
+    ctrl = target.parent / f'{part.name}.aria2'
+    cmd = [
+        aria2_bin,
+        '--allow-overwrite=true', '--auto-file-renaming=false',
+        '--file-allocation=none', '--continue=true',
+        f'--max-connection-per-server={connections}', f'--split={connections}',
+        '--min-split-size=8M', '--max-tries=3', '--retry-wait=2',
+        '--connect-timeout=15', '--timeout=30',
+        '--summary-interval=1', '--show-console-readout=false',
+        '--human-readable=false', '--enable-color=false',
+        '--download-result=hide', '--console-log-level=notice',
+        '-d', str(target.parent), '-o', part.name,
+    ]
+    for key, value in dl_headers.items():
+        cmd.extend(['--header', f'{key}: {value}'])
+    cmd.append(dl_url)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            match = _H3_ARIA2_PROGRESS.search(line)
+            if match and on_progress is not None:
+                on_progress(int(match.group(1)), int(match.group(2)))
+        code = proc.wait()
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        raise
+    if code != 0 or not part.is_file():
+        raise RuntimeError(f'aria2c exited with code {code}')
+    actual_size = part.stat().st_size
+    if expected_size > 0 and actual_size != expected_size:
+        part.unlink(missing_ok=True)
+        ctrl.unlink(missing_ok=True)
+        raise RuntimeError(f'size mismatch ({actual_size} != {expected_size})')
+    part.replace(target)
+    ctrl.unlink(missing_ok=True)
+    return actual_size
 
 def _h3_disk_check(downloads, selected, clean=False):
     if clean:
@@ -591,6 +693,7 @@ def _h3_download(downloads, missing, cache):
     os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
     os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
     os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
+    aria2_bin = _h3_ensure_aria2() if any(item[3] >= 0.1 for item in missing) else None
     if missing and importlib.util.find_spec('hf_xet') is None:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'hf_xet'], check=False)
         importlib.invalidate_caches()
@@ -620,6 +723,7 @@ def _h3_download(downloads, missing, cache):
     started = time.monotonic()
     display_id = uuid4().hex
     lock = threading.Lock()
+    large_sem = threading.Semaphore(1)
     widget = None
     try:
         import ipywidgets as _h3_w
@@ -644,10 +748,19 @@ def _h3_download(downloads, missing, cache):
             'done': total if exists else 0,
             'total': total,
             'exact_total': bool(actual),
-            'rate': 0,
-            'rate_time': started,
             'bars': {},
         }
+    samples = deque([(started, sum(info['done'] for info in rows.values()))])
+
+    def set_progress(target, done, total=0):
+        with lock:
+            rec = rows[target]
+            if total:
+                rec['total'] = max(rec['total'], total) if rec['exact_total'] else total
+                rec['exact_total'] = True
+            if rec['total']:
+                done = min(done, rec['total'])
+            rec['done'] = max(0, done)
 
     def make_bar_class(target):
         class _SilentBar:
@@ -655,8 +768,6 @@ def _h3_download(downloads, missing, cache):
                 self._id = id(self)
                 self._is_transfer_only = 'downloading bytes' in str(desc).lower()
                 self._last_sync = 0.0
-                self._sample_t = time.monotonic()
-                self._sample_n = int(initial) if initial else 0
                 self.disable = False
                 self.total = int(total) if total else 0
                 self.n = int(initial) if initial else 0
@@ -670,13 +781,6 @@ def _h3_download(downloads, missing, cache):
                     return
                 self._last_sync = now
                 current = max(self.n, self._transfer_n)
-                rate = None
-                if current > self._sample_n:
-                    elapsed = now - self._sample_t
-                    rate = (current - self._sample_n) / max(elapsed, 0.05)
-                    if elapsed >= 0.4:
-                        self._sample_t, self._sample_n = now, current
-                    self.format_dict['rate'] = rate
                 with lock:
                     rec = rows[target]
                     if self.total and not self._is_transfer_only:
@@ -687,8 +791,6 @@ def _h3_download(downloads, missing, cache):
                     if rec['total']:
                         done = min(done, rec['total'])
                     rec['done'] = done
-                    if rate is not None:
-                        rec.update(rate=rate, rate_time=now)
 
             def update(self, n=1):
                 if n:
@@ -715,9 +817,6 @@ def _h3_download(downloads, missing, cache):
             def reset(self, total=None):
                 self.n = 0
                 self._transfer_n = 0
-                self._sample_t = time.monotonic()
-                self._sample_n = 0
-                self.format_dict['rate'] = None
                 if total is not None:
                     self.total = int(total)
                 self._sync(force=True)
@@ -751,8 +850,14 @@ def _h3_download(downloads, missing, cache):
         summary = (f'已完成 {done_count} / {len(rows)} · '
                    f'{_h3_fmt_bytes(done_bytes)} / {_h3_fmt_bytes(total_bytes)}')
         if state == 'amber':
-            title = '下载模型'
-            rate = sum(info['rate'] for _, info in active if now - info['rate_time'] <= 2)
+            title = '下载模型（aria2c 加速）' if aria2_bin else '下载模型'
+            if not samples or now - samples[-1][0] >= 0.25:
+                samples.append((now, done_bytes))
+            while len(samples) > 2 and now - samples[1][0] >= 5.0:
+                samples.popleft()
+            old_t, old_bytes = samples[0]
+            dt = now - old_t
+            rate = max(0, done_bytes - old_bytes) / dt if dt >= 0.2 else 0
             summary += f' · {_h3_fmt_bytes(rate)}/s'
             names = '、'.join(_h3_escape(target.name) for target, _ in active)
             body = f'正在处理：{names}' if active else ''
@@ -775,80 +880,101 @@ def _h3_download(downloads, missing, cache):
             _h3_render(title, body, state, detail=summary, progress=overall_pct,
                        display_id=display_id, update=update)
 
+    def download_with_hf(repo, name, target, stage):
+        kwargs = {'repo_id': repo, 'filename': name, 'local_dir': '/content/hf'}
+        if supports_tqdm:
+            kwargs['tqdm_class'] = make_bar_class(target)
+        for attempt in range(1, 4):
+            if attempt > 1:
+                with lock:
+                    rows[target].update(status=f'{stage}（重试 {attempt - 1}/2）', done=0, bars={})
+                time.sleep(2 * attempt)
+            try:
+                got = Path(hf_hub_download(**kwargs))
+                break
+            except Exception as exc:
+                status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                if status_code in (401, 403, 404) or attempt == 3:
+                    raise
+        shutil.move(str(got), str(target))
+
     def acquire(item):
-        repo, name, target, _ = item
+        repo, name, target, estimate = item
         cached = cache / target.name if cache is not None else None
         backfill = target not in missing_targets
         using_cache = cached is not None and cached.is_file()
+        is_large = estimate >= 1.0 and not backfill
         if backfill:
             stage, result = '写回 Drive', '已写回 Drive'
         elif using_cache:
             stage, result = '从 Drive 复制', 'Drive 缓存'
         else:
             stage, result = '从 HF 下载', '已下载'
-        sample_t, sample_n = time.monotonic(), 0
-        with lock:
-            rows[target].update(status=stage, done=0, rate=0, bars={})
 
-        def on_copy(copied, total):
-            nonlocal sample_t, sample_n
-            now = time.monotonic()
-            elapsed = now - sample_t
-            with lock:
-                rec = rows[target]
-                rec['done'] = copied
-                if total:
-                    rec['total'] = total
-                    rec['exact_total'] = True
-                if elapsed >= 0.15:
-                    rec.update(rate=(copied - sample_n) / elapsed, rate_time=now)
-                    sample_t, sample_n = now, copied
+        def on_progress(done, total):
+            set_progress(target, done, total)
 
+        acquired_sem = False
         try:
+            if is_large:
+                large_sem.acquire()
+                acquired_sem = True
+            with lock:
+                rows[target].update(status=stage, done=0, bars={})
             target.parent.mkdir(parents=True, exist_ok=True)
             if backfill:
-                _h3_copy(target, cached, on_progress=on_copy)
+                _h3_copy(target, cached, on_progress=on_progress)
             elif using_cache:
-                _h3_copy(cached, target, on_progress=on_copy)
+                _h3_copy(cached, target, on_progress=on_progress)
             else:
-                kwargs = {'repo_id': repo, 'filename': name, 'local_dir': '/content/hf'}
-                if supports_tqdm:
-                    kwargs['tqdm_class'] = make_bar_class(target)
-                for attempt in range(1, 4):
-                    if attempt > 1:
-                        with lock:
-                            rows[target].update(status=f'{stage}（重试 {attempt - 1}/2）', done=0, rate=0, bars={})
-                        time.sleep(2 * attempt)
+                downloaded = False
+                if aria2_bin and estimate >= 0.1:
                     try:
-                        got = Path(hf_hub_download(**kwargs))
-                        break
-                    except Exception as exc:
-                        status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
-                        if status_code in (401, 403, 404) or attempt == 3:
+                        _h3_aria2_download(
+                            aria2_bin, repo, name, target,
+                            connections=16 if estimate >= 1.0 else 8,
+                            on_progress=on_progress,
+                        )
+                        downloaded = True
+                    except urllib.error.HTTPError as exc:
+                        if exc.code in (401, 403, 404):
                             raise
-                shutil.move(str(got), str(target))
+                    except Exception:
+                        with lock:
+                            rows[target].update(done=0, bars={})
+                if not downloaded:
+                    download_with_hf(repo, name, target, stage)
+                    (target.parent / f'.h3-dl-{target.name}').unlink(missing_ok=True)
+                    (target.parent / f'.h3-dl-{target.name}.aria2').unlink(missing_ok=True)
                 if cached is not None and not cached.is_file():
                     actual = target.stat().st_size
                     with lock:
-                        rows[target].update(status='写回 Drive', done=actual, total=actual, rate=0)
+                        rows[target].update(status='写回 Drive', done=actual, total=actual)
                     _h3_copy(target, cached)
             actual = target.stat().st_size
         except Exception as exc:
             with lock:
                 rows[target]['status'] = '失败'
             raise RuntimeError(f'{target.name} 下载失败：{exc}') from exc
+        finally:
+            if acquired_sem:
+                large_sem.release()
         with lock:
-            rows[target].update(status=result, done=actual, total=actual, rate=0)
+            rows[target].update(status=result, done=actual, total=actual)
 
     errors = []
     render(update=False)
     hf_logger.addFilter(unauth_filter)
     http_logger.addFilter(unauth_filter)
+    work = [*missing, *backfills]
+    large_work = [item for item in work if item[3] >= 1.0 and item[2] in missing_targets]
+    small_work = [item for item in work if item not in large_work]
+    ordered_work = [large_work[0], *small_work, *large_work[1:]] if large_work else small_work
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings('ignore', message='.*unauthenticated requests.*')
             with ThreadPoolExecutor(max_workers=3) as pool:
-                pending = {pool.submit(acquire, item) for item in [*missing, *backfills]}
+                pending = {pool.submit(acquire, item) for item in ordered_work}
                 while pending:
                     finished, pending = wait(pending, timeout=0.35, return_when='FIRST_COMPLETED')
                     for future in finished:
