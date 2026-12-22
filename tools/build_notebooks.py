@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-9"
-NOTEBOOK_RELEASE_NOTE = "Google Drive 全链路本地 SSD 加速 + 右上角云同步状态与失败重试、aria2c 16 连接下载、HF_TOKEN 云端记忆、默认 G4 GPU"
+NOTEBOOK_VERSION = "v2026.12.22-10"
+NOTEBOOK_RELEASE_NOTE = "适配 A100-40GB（83G 大内存保留缓存、40G 显存保守防 OOM）、Google Drive 本地 SSD 加速 + 右上角云同步状态、aria2c 16 连接下载、默认 G4 GPU"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -1476,8 +1476,11 @@ if str(DATA).startswith('/content/drive/'):
 hw = _h3_hw_profile()
 server, accel_labels = _h3_start_comfy(COMFY, ['--output-directory', str(output_root)], hw)
 large_vram = hw['vram_gib'] >= 64
+large_ram = hw['ram_gib'] >= 72
 if large_vram:
     accel_labels.append('模型常驻')
+elif large_ram:
+    accel_labels.append('内存常驻缓存')
 
 (COMFY / 'input').mkdir(exist_ok=True)
 cfg_path = DATA / 'config.json'
@@ -1486,7 +1489,7 @@ cfg.update({
     'comfy_url': 'http://127.0.0.1:8188', 'comfy_input_dir': str(COMFY / 'input'),
     'comfy_output_dir': str(output_root),
     'skills_dir': '/content/t8-enhancer/directional_skills',
-    'free_after_rewrite': not large_vram, 'keep_upscaler_loaded': large_vram,
+    'free_after_rewrite': not large_ram, 'keep_upscaler_loaded': large_vram,
 })
 cfg.pop('guides', None)
 models = COMFY / 'models'
