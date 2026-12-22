@@ -9,7 +9,7 @@ from pprint import pformat
 ROOT = Path(__file__).resolve().parents[1]
 
 NOTEBOOK_VERSION = "v2026.12.22-1"
-NOTEBOOK_RELEASE_NOTE = "A100 40G/80G 三档内存缓存、本地 SSD 暂存加速、WebSocket 即时唤醒、云端记住页面偏好"
+NOTEBOOK_RELEASE_NOTE = "A100/L4 自适应缓存预留修正、本地 SSD 暂存加速、WebSocket 即时唤醒、云端记住页面偏好"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -202,15 +202,16 @@ def _h3_comfy_flags(comfy_dir, hw):
     if hw['vram_gib'] >= 64:
         base_flags.append('--highvram')
         labels.append('--highvram')
-    if hw['ram_gib'] >= 140:
-        cache = ['32', '96']
+    # --cache-ram <active> <inactive> 是“剩余可用内存下限（headroom）”，数值越小保留的缓存越多。
+    # 大内存（A100 40G/80G）留较小下限以充分利用内存缓存；L4（~53 GiB）保留更大余量防 OOM。
+    if hw['ram_gib'] >= 100:
+        cache = ['6', '10']
     elif hw['ram_gib'] >= 70:
-        cache = ['20', '56']
+        cache = ['8', '12']
     else:
         cache = ['10', '16']
     base_flags.extend(['--cache-ram', *cache])
-    if cache != ['10', '16']:
-        labels.append(f"--cache-ram {' '.join(cache)}")
+    labels.append(f"--cache-ram {' '.join(cache)}")
     if hw['cc_major'] >= 8:
         try:
             cli_args = (comfy_dir / 'comfy/cli_args.py').read_text(errors='ignore')

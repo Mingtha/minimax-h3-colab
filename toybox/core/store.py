@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import threading
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -384,14 +385,34 @@ def restore_inputs(cfg):
     inp = comfy_input_dir(cfg)
     if inp is None:
         return 0
-    restored = 0
+    pending = []
     for item in load_json(LIBRARY / "library.json", []):
         dest = safe_local_file(inp, item["comfy_name"])
         src = safe_local_file(LIBRARY, item["file"])
         if dest is not None and src is not None and not dest.exists() and src.is_file():
-            shutil.copyfile(src, dest)
-            restored += 1
-    return restored
+            pending.append((src, dest))
+    if not pending:
+        return 0
+
+    def copy_one(pair):
+        src, dest = pair
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.stem}-", suffix=".tmp", delete=False) as out:
+                tmp = Path(out.name)
+                with src.open("rb") as reader:
+                    shutil.copyfileobj(reader, out, 1024 * 1024)
+            tmp.replace(dest)
+            return 1
+        except BaseException:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+            raise
+
+    if len(pending) == 1:
+        return copy_one(pending[0])
+    with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
+        return sum(pool.map(copy_one, pending))
 
 
 def safe_child(base, rel):
