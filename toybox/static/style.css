@@ -67,6 +67,14 @@ a.pill { text-decoration: none; }
 .status::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #bbb; border: 2px solid var(--ink); }
 .status.ok::before { background: var(--green); }
 .status.bad::before { background: var(--danger); }
+.sync-pill { white-space: nowrap; }
+.sync-pill::before { content: ""; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--ink); background: var(--green); flex-shrink: 0; }
+.sync-pill.synced { background: #e9fbf2; }
+.sync-pill.syncing { background: #fff6d6; }
+.sync-pill.syncing::before { background: var(--orange); animation: syncPulse 1s ease-in-out infinite; }
+.sync-pill.error { background: #ffe6ec; }
+.sync-pill.error::before { background: var(--danger); }
+@keyframes syncPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.72); opacity: .45; } }
 @keyframes bob { 0%, 100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-5px) rotate(4deg); } }
 
 /* layout */

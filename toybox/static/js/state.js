@@ -95,6 +95,7 @@ async function sendPendingPrefs() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
     } else {
       await api("api/ui-prefs", payload);
+      pollDriveSync(true);
     }
   } catch (error) {
     console.warn("保存界面偏好失败", error);
@@ -182,4 +183,98 @@ export function shortModelName(name) {
 export function syncSegs() {
   for (const [key, id] of Object.entries(PREF_SEGS))
     for (const b of $(id).children) b.classList.toggle("active", b.dataset.v === state[key]);
+}
+
+let driveSyncTimer = null;
+let driveSyncData = null;
+let driveSyncInFlight = false;
+
+function fmtSyncTime(ts) {
+  if (!ts) return "";
+  try {
+    return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+export function renderDriveSync(info) {
+  const el = $("#driveSyncStatus");
+  if (!el || !info) return;
+  driveSyncData = info;
+  if (!info.enabled) {
+    el.hidden = true;
+    clearTimeout(driveSyncTimer);
+    driveSyncTimer = null;
+    return;
+  }
+  el.hidden = false;
+  el.className = `pill sync-pill ${info.state || "synced"}`;
+  if (info.state === "syncing") {
+    el.textContent = `☁️ 同步中 (${info.pending})`;
+    el.title = `正在后台同步 ${info.pending} 项到 Google Drive，请稍候再断开 Colab`;
+  } else if (info.state === "error") {
+    el.textContent = `☁️ 同步失败 (${info.failed})`;
+    el.title = `有 ${info.failed} 项未同步到 Google Drive：${info.last_error || "未知错误"}（点击重试）`;
+  } else {
+    el.textContent = "☁️ 云已同步";
+    const when = fmtSyncTime(info.last_synced_at);
+    el.title = when
+      ? `Google Drive 已全部同步（本次已同步 ${info.synced} 项，最近 ${when}）`
+      : "Google Drive 已连接，有新改动时会自动后台同步";
+  }
+  scheduleDriveSync(info.state === "syncing");
+}
+
+function scheduleDriveSync(fast) {
+  clearTimeout(driveSyncTimer);
+  if (!driveSyncData?.enabled) return;
+  const delay = document.hidden ? 20000 : fast ? 1500 : 15000;
+  driveSyncTimer = setTimeout(() => pollDriveSync(false), delay);
+}
+
+export async function pollDriveSync(immediate = false) {
+  if (driveSyncData && !driveSyncData.enabled) return;
+  if (driveSyncInFlight) {
+    if (immediate) scheduleDriveSync(true);
+    return;
+  }
+  driveSyncInFlight = true;
+  clearTimeout(driveSyncTimer);
+  try {
+    renderDriveSync(await api("api/sync"));
+  } catch {
+    if (driveSyncData?.enabled) scheduleDriveSync(false);
+  } finally {
+    driveSyncInFlight = false;
+  }
+}
+
+export function bindDriveSync() {
+  const el = $("#driveSyncStatus");
+  if (!el) return;
+  el.addEventListener("click", async () => {
+    if (!driveSyncData?.enabled) return;
+    if (driveSyncData.state === "error") {
+      try {
+        renderDriveSync(await api("api/sync/retry", {}));
+        toast("已重新触发 Google Drive 同步 ☁️");
+      } catch (err) {
+        toast(`重试同步失败：${err.message}`, true);
+      }
+      return;
+    }
+    await pollDriveSync(true);
+    if (driveSyncData.state === "syncing") {
+      toast(`正在同步 ${driveSyncData.pending} 项到 Google Drive…`);
+    } else if (driveSyncData.state === "error") {
+      toast(`同步失败：${driveSyncData.last_error || "请点击重试"}`, true);
+    } else {
+      const when = fmtSyncTime(driveSyncData.last_synced_at);
+      toast(when ? `Google Drive 已全部同步（最近 ${when}）☁️` : "Google Drive 已全部同步 ☁️");
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && driveSyncData?.enabled) pollDriveSync(true);
+  });
 }

@@ -1,8 +1,9 @@
-import { $, $$, state, api, toast, esc, shortModelName, syncSegs, savePrefs } from "./state.js";
+import { $, $$, state, api, toast, esc, shortModelName, syncSegs, savePrefs, renderDriveSync } from "./state.js";
 import { markStale, updateRefHint } from "./composer.js";
 
 export async function loadConfig() {
   state.config = await api("api/config");
+  if (state.config.drive_sync) renderDriveSync(state.config.drive_sync);
   syncAgentLimit(state.config.config.agent.max_seconds);
   updateRefHint();
   const model = state.config.config.unet || "";

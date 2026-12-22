@@ -1,4 +1,4 @@
-import { $, state, api, uploadWithProgress, toast, esc, assetById, thumbStyle, KIND_LABEL, KIND_ICON, PICTURE_TRAY } from "./state.js";
+import { $, state, api, uploadWithProgress, pollDriveSync, toast, esc, assetById, thumbStyle, KIND_LABEL, KIND_ICON, PICTURE_TRAY } from "./state.js";
 
 export async function loadLibrary({ renderTray, renderSlots }) {
   [state.library, state.folders] = await Promise.all([api("api/library"), api("api/folders")]);
@@ -93,6 +93,7 @@ export function renderLibrary() {
 async function moveAssets(ids, folder) {
   state.library = await api("api/library/move", { ids, folder });
   renderLibrary();
+  pollDriveSync(true);
   const f = state.folders.find(x => x.id === folder);
   toast(f ? `放进「${f.name}」了 📁` : "移到全部素材了");
 }
@@ -104,6 +105,7 @@ async function folderAction(body) {
     state.library = await api("api/library");
   }
   renderLibrary();
+  pollDriveSync(true);
 }
 
 async function uploadFiles(files, folder) {
@@ -147,6 +149,7 @@ async function uploadFiles(files, folder) {
         loadedBytes[idx] = fTotal;
         state.library.unshift(item);
         renderLibrary();
+        pollDriveSync(true);
       } catch (e) {
         loadedBytes[idx] = fTotal;
         failures.push(`${f.name}：${e.message}`);
@@ -258,6 +261,7 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
         if (ids.includes(state.tray[i].id)) removeFromTray(i);
       }
       await loadLibrary({ renderTray, renderSlots });
+      pollDriveSync(true);
       toast(`已删除 ${result.deleted} 项素材`);
     });
   });
@@ -309,6 +313,7 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
         const i = state.tray.findIndex(t => t.id === id);
         if (i >= 0) removeFromTray(i);
         await loadLibrary({ renderTray, renderSlots });
+        pollDriveSync(true);
       } catch (err) { toast(err.message, true); }
     }
   });

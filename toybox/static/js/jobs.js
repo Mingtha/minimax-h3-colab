@@ -1,4 +1,4 @@
-import { $, state, api, toast, esc, assetById, fmtEta, MENTION_RE, TASK_NAME, shortModelName, syncSegs, savePrefs } from "./state.js";
+import { $, state, api, pollDriveSync, toast, esc, assetById, fmtEta, MENTION_RE, TASK_NAME, shortModelName, syncSegs, savePrefs } from "./state.js";
 
 import { setTop, renderTray, renderSlots, renderHighlight, markStale, signature, doGenerate } from "./composer.js";
 
@@ -120,6 +120,7 @@ export async function loadJobs() {
     const cheer = media.firstElementChild;
     setTimeout(() => cheer.remove(), 4000);
   }
+  if (completed.size > 0) pollDriveSync(true);
   schedulePoll(jobs.some(activeJob));
 }
 
@@ -277,6 +278,7 @@ async function deleteJob(job) {
     // A poll started before the delete completed may still contain this job.
     ++pollSequence;
     schedulePoll(true);
+    pollDriveSync(true);
     if (res.failed_files?.length) toast(`记录已删除，部分文件删除失败：${res.failed_files.join("；")}`, true);
     else toast(res.deleted_files > 0 ? "已删除任务及对应文件" : "已删除任务记录");
   } catch (err) {
@@ -308,6 +310,7 @@ export function bindJobs() {
         const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
         state.library.unshift(item);
         renderLibrary();
+        pollDriveSync(true);
         toast("已加入素材库，可以拿来延伸或当参考 🧵");
       }
       if (act === "tovideo") await imageToVideo(job);

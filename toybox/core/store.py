@@ -247,7 +247,10 @@ class _DriveSync:
         self._queue = deque()
         self._pending_json = {}
         self._pending_ops = {}
+        self._failed = {}
         self._inflight = 0
+        self._synced = 0
+        self._last_synced_at = None
         self._thread = None
 
     def _ensure_started(self):
@@ -257,6 +260,7 @@ class _DriveSync:
 
     def enqueue_json(self, key, payload):
         with self._cond:
+            self._failed.pop(key, None)
             is_new = key not in self._pending_json
             self._pending_json[key] = payload
             if is_new:
@@ -267,6 +271,7 @@ class _DriveSync:
     def enqueue_copy(self, src, dest):
         src_p, dest_p = Path(src), Path(dest)
         with self._cond:
+            self._failed.pop(dest_p, None)
             is_new = dest_p not in self._pending_ops
             self._pending_ops[dest_p] = ("copy", src_p)
             if is_new:
@@ -277,12 +282,52 @@ class _DriveSync:
     def enqueue_unlink(self, dest):
         dest_p = Path(dest)
         with self._cond:
+            self._failed.pop(dest_p, None)
             is_new = dest_p not in self._pending_ops
             self._pending_ops[dest_p] = ("unlink", None)
             if is_new:
                 self._queue.append(("op", dest_p))
             self._ensure_started()
             self._cond.notify_all()
+
+    def status(self):
+        if LOCAL_CACHE is None:
+            return {"enabled": False, "state": "off", "pending": 0, "failed": 0, "synced": 0,
+                    "last_synced_at": None, "last_error": ""}
+        with self._cond:
+            pending = len(self._pending_json) + len(self._pending_ops) + self._inflight
+            failed = len(self._failed)
+            last_error = next(reversed(self._failed.values()))[2] if failed else ""
+            state = "syncing" if pending > 0 else "error" if failed > 0 else "synced"
+            return {
+                "enabled": True,
+                "state": state,
+                "pending": pending,
+                "failed": failed,
+                "synced": self._synced,
+                "last_synced_at": self._last_synced_at,
+                "last_error": last_error,
+            }
+
+    def retry_failed(self):
+        with self._cond:
+            items = list(self._failed.items())
+            self._failed.clear()
+            for target, (op_kind, arg, _) in items:
+                if op_kind == "json":
+                    is_new = target not in self._pending_json
+                    self._pending_json[target] = arg
+                    if is_new:
+                        self._queue.append(("json", target))
+                else:
+                    is_new = target not in self._pending_ops
+                    self._pending_ops[target] = (op_kind, arg)
+                    if is_new:
+                        self._queue.append(("op", target))
+            if items:
+                self._ensure_started()
+                self._cond.notify_all()
+        return self.status()
 
     def flush(self, timeout=30.0):
         deadline = None if timeout is None else (time.monotonic() + timeout)
@@ -310,6 +355,7 @@ class _DriveSync:
                     if op is None:
                         continue
                 self._inflight += 1
+            err = None
             try:
                 if op[0] == "json":
                     _write_text_atomic(target, op[1])
@@ -321,17 +367,31 @@ class _DriveSync:
                     target.unlink(missing_ok=True)
             except FileNotFoundError:
                 pass
-            except Exception:
+            except Exception as exc:
+                err = f"{target.name}: {exc}"
                 logging.exception("Background Drive sync failed for %s", target)
             finally:
                 with self._cond:
                     self._inflight -= 1
+                    if err is None:
+                        self._synced += 1
+                        self._last_synced_at = time.time()
+                    elif target not in self._pending_json and target not in self._pending_ops:
+                        self._failed[target] = (op[0], op[1], err)
                     if not self._pending_json and not self._pending_ops and self._inflight == 0:
                         self._cond.notify_all()
 
 
 _DRIVE_SYNC = _DriveSync()
 atexit.register(_DRIVE_SYNC.flush)
+
+
+def drive_sync_status():
+    return _DRIVE_SYNC.status()
+
+
+def retry_failed_drive_sync():
+    return _DRIVE_SYNC.retry_failed()
 
 
 def flush_drive_sync(timeout=30.0):

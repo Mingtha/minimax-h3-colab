@@ -1,4 +1,4 @@
-import { $, state, toast, loadPrefs, syncSegs } from "./js/state.js";
+import { $, state, toast, loadPrefs, syncSegs, bindDriveSync } from "./js/state.js";
 import { bindLibrary, loadLibrary } from "./js/library.js";
 import { addToTray, removeFromTray, renderTray, renderSlots, setTop, bindComposer } from "./js/composer.js";
 import { bindJobs, loadJobs } from "./js/jobs.js";
@@ -12,6 +12,7 @@ async function init() {
   bindJobs();
   bindAgent();
   bindSettings();
+  bindDriveSync();
   $("#topTabs").addEventListener("click", e => {
     const button = e.target.closest("[data-top]");
     if (button && !button.disabled) loadRuns();

@@ -151,6 +151,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(404)
             if url.path == "/api/ui-prefs":
                 return self.send_json(store.load_ui_prefs())
+            if url.path == "/api/sync":
+                return self.send_json(store.drive_sync_status())
             cfg = store.load_config()
             if url.path == "/api/folders":
                 return self.send_json(store.load_json(store.FOLDERS_PATH, []))
@@ -186,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/ui-prefs":
                 saved = store.save_ui_prefs(self.body_json())
                 return self.send_json({"ok": True, "prefs": saved})
+            if url.path == "/api/sync/retry":
+                return self.send_json(store.retry_failed_drive_sync())
             cfg = store.load_config()
             if url.path == "/api/upload":
                 name = urllib.parse.unquote(self.headers.get("X-Filename", "upload"))
