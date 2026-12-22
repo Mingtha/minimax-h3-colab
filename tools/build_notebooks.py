@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-3"
-NOTEBOOK_RELEASE_NOTE = "A100/L4 两档加速、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放、前端懒加载与耗时展示"
+NOTEBOOK_VERSION = "v2026.12.22-4"
+NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放、前端懒加载与耗时展示"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -296,7 +296,7 @@ def _h3_token_state():
 def _h3_require_gpu():
     import torch
     steps = ('<ol style="margin:6px 0"><li>打开「运行时 → 断开连接并删除运行时」</li>'
-             '<li>打开「运行时 → 更改运行时类型」，选择 L4 GPU 并保存</li>'
+             '<li>打开「运行时 → 更改运行时类型」，选择 G4 / A100 / L4 GPU 并保存</li>'
              '<li>等待 1–3 分钟重新连接，再执行 ①</li></ol>')
     reason = '没有可用 GPU'
     if torch.cuda.is_available():
@@ -1361,11 +1361,11 @@ output.serve_kernel_port_as_window(8190, anchor_text='重新打开 H3 Toybox')
 
 COMFY_STEPS = '''| 步骤 | 操作 |
 |---|---|
-| ① | 检查 L4 GPU 与驱动，安装 ComfyUI 和节点 |
+| ① | 检查 GPU 与驱动，安装 ComfyUI 和节点 |
 | ② | 启动后台服务 |
 | ③ | 用 Colab 代理打开 ComfyUI，或用 ③-b 开备用隧道 |
 | ④ | 选择主模型并下载所需文件 |'''
-TOKEN_HINT = '支持 L4 / A100（80G 自动满血加速）。在左侧「密钥」添加只读 `HF_TOKEN` 并开启笔记本访问权限。'
+TOKEN_HINT = '默认配置 G4 GPU（同时兼容 A100 / L4 自动分档加速）。在左侧「密钥」添加只读 `HF_TOKEN` 并开启笔记本访问权限。'
 
 
 def build_notebooks() -> dict[str, list[dict]]:
@@ -1426,7 +1426,7 @@ def main() -> None:
                 compile(cell['source'], f'{name}:cell{index}', 'exec')
     for name, cells in notebooks.items():
         notebook = {'cells': cells, 'metadata': {'accelerator': 'GPU',
-                    'colab': {'provenance': [], 'gpuType': 'L4'},
+                    'colab': {'provenance': [], 'gpuType': 'G4'},
                     'kernelspec': {'name': 'python3', 'display_name': 'Python 3'}},
                     'nbformat': 4, 'nbformat_minor': 0}
         (ROOT / name).write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
