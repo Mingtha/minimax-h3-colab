@@ -2,6 +2,7 @@
 import random
 import re
 import time
+import uuid
 
 from .comfy import N_IMG_SAMPLER, N_SAMPLER
 from .media import asset, last_frame, library_index
@@ -329,11 +330,15 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
         images, audio = ["mt", 0], ["mt", 1]
 
     wf["cv"] = {"class_type": "CreateVideo", "inputs": {"images": images, "audio": audio, "fps": float(FPS)}}
-    wf["sv"] = {"class_type": "SaveVideo", "inputs": {"video": ["cv", 0], "filename_prefix": "H3Toybox/h3t",
+    wf["sv"] = {"class_type": "SaveVideo", "inputs": {"video": ["cv", 0], "filename_prefix": _output_prefix("h3t"),
                                                       "format": "mp4", "format.codec": "h264"}}
 
     apply_workflow_modifiers(wf, cfg, unet_name, task, req, chosen=chosen)
     return wf, wf[N_SAMPLER]["inputs"]["seed"]
+
+
+def _output_prefix(kind):
+    return f"H3Toybox/{kind}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
 
 def _apply_lora_modifiers(wf, cfg, unet_name, task, req):
@@ -470,7 +475,7 @@ def ph3_graph(cfg, prompt, w, h, refs, seed):
              "noise": ["in", 0], "guider": ["ig", 0], "sampler": ["is", 0], "sigmas": ["im", 0],
              "latent_image": [N_IMG_ENC, 1]}},
          "id": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["iv", 0]}},
-         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": "H3Toybox/img"}}}
+         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": _output_prefix("img")}}}
     for i, item in enumerate(refs, 1):  # image_1 is the picture edited, the rest are references, in order
         g[f"ir{i}"] = {"class_type": "LoadImage", "inputs": {"image": item["comfy_name"]}}
         g[N_IMG_ENC]["inputs"][f"images.image_{i}"] = [f"ir{i}", 0]
@@ -494,7 +499,7 @@ def image_graph(cfg, prompt, w, h, refs, seed):
              "seed": seed, "steps": int(im["steps"]), "cfg": float(im["cfg"]), "sampler_name": "euler",
              "scheduler": "simple", "denoise": 1.0}},
          "id": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["iv", 0]}},
-         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": "H3Toybox/img"}}}
+         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": _output_prefix("img")}}}
     for i, item in enumerate(refs, 1):  # the encoder's dynamic input: slot N must carry reference N
         g[f"ir{i}"] = {"class_type": "LoadImage", "inputs": {"image": item["comfy_name"]}}
         g[N_IMG_ENC]["inputs"][f"images.image_{i}"] = [f"ir{i}", 0]
