@@ -79,8 +79,7 @@ export function updateFastHint() {
   const fast = $("#fastMode").checked;
   const { config, effective_steps } = state.config;
   const sparse = config.sparse_attention === "on" || (config.sparse_attention === "fast" && fast);
-  const sparseLabel = config.sparse_method === "sol-attn" ? "Sol 稀疏加速" : "Spark 稀疏加速";
-  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · ${sparse ? sparseLabel : "全注意力"}`;
+  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · ${sparse ? "稀疏加速" : "全注意力"}`;
 }
 
 function renderModelSettings() {
@@ -133,22 +132,12 @@ async function refreshModels(force = false) {
   }
 }
 
-function syncSparseControls() {
-  const off = $("#cfgSparse").value === "off";
-  $("#cfgSparseMethod").disabled = off;
-  $("#cfgSparseRefs").disabled = off;
-}
-
 function openSettings(provider) {
   const dialog = $("#settings");
   if (!state.config || dialog.open || $("#saveSettings").disabled) return;
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
-  $("#cfgSparseMethod").value = c.sparse_method || "spark-attn";
-  $("#cfgSparseRefs").value = c.sparse_refs || "auto";
-  syncSparseControls();
-  $("#cfgForecastCache").value = c.forecast_cache || "auto";
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
   $("#cfgMtp").value = rw.mtp;
@@ -208,9 +197,6 @@ async function saveSettings() {
   c.unet = $("#cfgUnet").value || c.unet;
   c.image.ph3.unet = $("#cfgPh3Unet").value;
   c.sparse_attention = $("#cfgSparse").value;
-  c.sparse_method = $("#cfgSparseMethod").value;
-  c.sparse_refs = $("#cfgSparseRefs").value;
-  c.forecast_cache = $("#cfgForecastCache").value;
   c.agent.max_seconds = $("#cfgAgentMax").value;
   const provider = $("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {
@@ -260,7 +246,6 @@ export function bindSettings() {
   });
   for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
   $("#fastMode").addEventListener("change", () => { updateFastHint(); savePrefs(); });
-  $("#cfgSparse").addEventListener("change", syncSparseControls);
   $("#cfgUnet").addEventListener("change", renderModelSettings);
   $("#openSettings").addEventListener("click", () => openSettings());
   $("#activeModel").addEventListener("click", () => openSettings());

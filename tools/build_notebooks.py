@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-12"
-NOTEBOOK_RELEASE_NOTE = "跨运行时唯一文件名防覆盖、云同步严格先文件后索引落盘、A100-40GB 内存缓存适配、Google Drive 本地 SSD 加速 + 云同步状态、aria2c 下载、默认 G4 GPU"
+NOTEBOOK_VERSION = "v2026.12.22-13"
+NOTEBOOK_RELEASE_NOTE = "还原原版 Sol-Attn 与参考图全精确注意力（消除画面发虚）、跨运行时唯一文件名、Google Drive 本地 SSD 加速 + 云同步状态、aria2c 下载、默认 G4 GPU"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"

@@ -48,9 +48,6 @@ PORT = int(os.environ.get("H3TOYBOX_PORT", 8190))
 FPS = 24
 JOIN_CRF = "14"
 SPARSE_ATTENTION_MODES = ("fast", "on", "off")
-SPARSE_METHODS = ("spark-attn", "sol-attn")
-SPARSE_REFS_MODES = ("auto", "exact")
-FORECAST_CACHE_MODES = ("auto", "on", "off")
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
@@ -85,9 +82,6 @@ DEFAULT_CONFIG = {
     "steps": {"normal": [12, 6], "fast": [8, 4]},
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     "sparse_attention": "fast",
-    "sparse_method": "spark-attn",
-    "sparse_refs": "auto",
-    "forecast_cache": "auto",
     "keep_upscaler_loaded": False,
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
@@ -503,9 +497,6 @@ def _normalize_agent_max(cfg):
 
 _CONFIG_ENUMS = {
     "sparse_attention": (SPARSE_ATTENTION_MODES, "fast"),
-    "sparse_method": (SPARSE_METHODS, "spark-attn"),
-    "sparse_refs": (SPARSE_REFS_MODES, "auto"),
-    "forecast_cache": (FORECAST_CACHE_MODES, "auto"),
 }
 
 

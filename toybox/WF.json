@@ -271,8 +271,8 @@
   },
   "332": {
     "inputs": {
-      "selection": "spark-attn",
-      "selection.keep_percent": 20.0,
+      "selection": "sol-attn",
+      "selection.tau": 1.3,
       "start_percent": 0.2,
       "end_percent": 1,
       "dense_blocks": "",
