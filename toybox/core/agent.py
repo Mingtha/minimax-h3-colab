@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from .jobs import cancel_job, generate, refresh_jobs
+from .jobs import cancel_job, generate, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
 from .media import add_output_to_library, asset, folder_action, media_path
 from .rewriter import rewrite, rewrite_gemini, rewrite_openai
 from .store import AGENT_PATH, JOBS_PATH, load_json, save_json
@@ -231,6 +231,7 @@ def wait_job(cfg, job_id, run_id):
     while True:
         if run_id in AGENT_CANCEL:
             raise RuntimeError("已停止")
+        seq = job_state_seq()
         job = next((j for j in refresh_jobs(cfg) if j["id"] == job_id), None)
         if job is None:
             raise RuntimeError("工作不见了（被移除了？）")
@@ -240,7 +241,7 @@ def wait_job(cfg, job_id, run_id):
             raise RuntimeError("生成任务已取消")
         if job["status"] == "done":
             return job
-        time.sleep(4)
+        wait_jobs_change(seq, timeout=2.0)
 
 
 def agent_worker(cfg, run_id, start=0, revise=None):
@@ -441,6 +442,7 @@ def agent_delete(cfg, run_id):
                 AGENT_CANCEL.add(run_id)
             save_json(AGENT_PATH, [r for r in runs if r["id"] != run_id])
     if run is not None:
+        notify_jobs_changed()
         for seg in run.get("segments") or []:
             if seg.get("job") and seg.get("status") != "done":
                 try:
@@ -454,3 +456,4 @@ def agent_delete(cfg, run_id):
 def agent_stop(run_id):
     with AGENT_LOCK:
         AGENT_CANCEL.add(run_id)
+    notify_jobs_changed()

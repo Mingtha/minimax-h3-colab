@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.17-1"
-NOTEBOOK_RELEASE_NOTE = "A100 自动加速（--highvram / SageAttention / --fast）、后台异步改写队列、失败任务一键重试"
+NOTEBOOK_VERSION = "v2026.12.22-1"
+NOTEBOOK_RELEASE_NOTE = "A100 40G/80G 三档内存缓存、本地 SSD 暂存加速、WebSocket 即时唤醒、云端记住页面偏好"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -202,10 +202,15 @@ def _h3_comfy_flags(comfy_dir, hw):
     if hw['vram_gib'] >= 64:
         base_flags.append('--highvram')
         labels.append('--highvram')
-    cache = ['32', '64'] if hw['ram_gib'] >= 100 else ['10', '16']
+    if hw['ram_gib'] >= 140:
+        cache = ['32', '96']
+    elif hw['ram_gib'] >= 70:
+        cache = ['20', '56']
+    else:
+        cache = ['10', '16']
     base_flags.extend(['--cache-ram', *cache])
-    if cache == ['32', '64']:
-        labels.append('--cache-ram 32 64')
+    if cache != ['10', '16']:
+        labels.append(f"--cache-ram {' '.join(cache)}")
     if hw['cc_major'] >= 8:
         try:
             cli_args = (comfy_dir / 'comfy/cli_args.py').read_text(errors='ignore')

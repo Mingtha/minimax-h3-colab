@@ -279,7 +279,7 @@
       "min_tokens": 12288,
       "extra_tokens": 256,
       "sink_conditioning": "exact_kv_and_rows",
-      "verbose": true,
+      "verbose": false,
       "model": [
         "331",
         0

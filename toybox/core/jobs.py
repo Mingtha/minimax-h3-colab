@@ -3,15 +3,17 @@ import logging
 import math
 import queue
 import random
+import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from .comfy import (
     MONITOR, cancel_prompt, comfy, comfy_download, execution_error, free_comfy_memory, history_entry, prepare_comfy_mode,
     queue_prompt,
 )
-from .media import asset, conform, join_clips
+from .media import asset, atomic_copy_file, conform, join_clips, local_comfy_output
 from .rewriter import raw_prompt, rewrite, rewrite_image_prompt
 from .store import (
     DEFAULT_STATS, JOBS_PATH, LIBRARY, OUTPUTS, STATS_PATH, comfy_input_dir, comfy_output_dir,
@@ -26,11 +28,37 @@ from .workflows import (
 JOBS_LOCK = threading.Lock()
 REFRESH_LOCK = threading.Lock()
 JOBS_CHANGED = threading.Event()
+_JOB_STATE_COND = threading.Condition()
+_JOB_STATE_SEQ = 0
 REWRITE_QUEUE = queue.Queue()
 REWRITE_CANCEL = set()
 RETRYING_IDS = set()
 REWRITE_DISPATCHER_LOCK = threading.Lock()
 _REWRITE_DISPATCHER = None
+
+
+def notify_jobs_changed():
+    global _JOB_STATE_SEQ
+    JOBS_CHANGED.set()
+    with _JOB_STATE_COND:
+        _JOB_STATE_SEQ += 1
+        _JOB_STATE_COND.notify_all()
+
+
+def job_state_seq():
+    with _JOB_STATE_COND:
+        return _JOB_STATE_SEQ
+
+
+def wait_jobs_change(seen_seq, timeout=2.0):
+    with _JOB_STATE_COND:
+        if _JOB_STATE_SEQ != seen_seq:
+            return _JOB_STATE_SEQ
+        _JOB_STATE_COND.wait(timeout)
+        return _JOB_STATE_SEQ
+
+
+MONITOR.add_terminal_listener(notify_jobs_changed)
 
 
 def _prompt_id(job) -> str:
@@ -64,7 +92,7 @@ def _insert_job(job, cfg, req):
         save_json(JOBS_PATH, jobs)
         if job["status"] == "rewriting":
             _enqueue_rewrite("image" if job["mode"] == "image" else "video", job["id"], cfg, req)
-    JOBS_CHANGED.set()
+    notify_jobs_changed()
     return job
 
 
@@ -213,7 +241,7 @@ def _rewrite_worker(kind, job_id, cfg, req):
             target.pop("rewrite_state", None)
             save_json(JOBS_PATH, jobs)
             prompt_id = tail = None  # The persisted job now owns the ComfyUI prompt and extension tail.
-        JOBS_CHANGED.set()
+        notify_jobs_changed()
     except Exception as e:
         with JOBS_LOCK:
             jobs = load_json(JOBS_PATH, [])
@@ -223,7 +251,7 @@ def _rewrite_worker(kind, job_id, cfg, req):
                 target.pop("rewrite_started", None)
                 target.pop("rewrite_state", None)
                 save_json(JOBS_PATH, jobs)
-                JOBS_CHANGED.set()
+                notify_jobs_changed()
     finally:
         with JOBS_LOCK:
             REWRITE_CANCEL.discard(job_id)
@@ -234,27 +262,28 @@ def _rewrite_worker(kind, job_id, cfg, req):
 
 
 def finish_extend(cfg, job):
-    """Join the source and the new clip, adding a silent track if needed."""
-    part = OUTPUTS / f"{job['id']}_part.mp4"
-    full_src = OUTPUTS / f"{job['id']}_src.mp4"
+    """Join the source and the new clip on local SSD, then copy the final video atomically to OUTPUTS."""
     try:
         src = asset(job["extend"]["source_id"])
-        OUTPUTS.mkdir(exist_ok=True)
-        comfy_download(cfg, job["video"], part)
         name = f"{job['id']}_full.mp4"
-        first = LIBRARY / src["file"]
         width, height = job["width"], job["height"]
-        if not src.get("has_audio", False):
-            conform(first, full_src, width, height, False)
-            first = full_src
-        join_clips(first, part, OUTPUTS / name, width=width, height=height, first_has_audio=True)
+        with tempfile.TemporaryDirectory(prefix="h3t-ext-") as work:
+            work_dir = Path(work)
+            part = local_comfy_output(cfg, job["video"])
+            if part is None:
+                part = work_dir / f"{job['id']}_part.mp4"
+                comfy_download(cfg, job["video"], part)
+            first = LIBRARY / src["file"]
+            if not src.get("has_audio", False):
+                full_src = work_dir / f"{job['id']}_src.mp4"
+                conform(first, full_src, width, height, False)
+                first = full_src
+            joined = work_dir / name
+            join_clips(first, part, joined, width=width, height=height, first_has_audio=True)
+            OUTPUTS.mkdir(exist_ok=True)
+            atomic_copy_file(joined, OUTPUTS / name)
         return name
     finally:
-        for path in (part, full_src):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
         clean_extend_tail(cfg, job)
 
 
@@ -303,7 +332,7 @@ def _stop_rewrite(job_id, *, delete=False):
             job.pop("rewrite_state", None)
         save_json(JOBS_PATH, jobs)
         REWRITE_CANCEL.add(job_id)
-    JOBS_CHANGED.set()
+    notify_jobs_changed()
     return job
 
 
@@ -317,7 +346,7 @@ def delete_job(cfg, job_id):
             remaining = [j for j in jobs if j["id"] != job_id]
             if job is not None:
                 save_json(JOBS_PATH, remaining)
-        JOBS_CHANGED.set()
+        notify_jobs_changed()
         if job is None:
             return {"ok": True, "deleted_files": 0, "failed_files": []}
 
@@ -391,7 +420,7 @@ def cancel_job(cfg, job_id):
                     break
             save_json(JOBS_PATH, jobs)
         clean_extend_tail(cfg, job)
-        JOBS_CHANGED.set()
+        notify_jobs_changed()
         return job
 
 
@@ -507,6 +536,7 @@ def _refresh_jobs(cfg):
                 ids = {job["id"] for job in stored}
                 if ids.intersection(changed):
                     save_json(JOBS_PATH, [changed.get(job["id"], job) for job in stored])
+            notify_jobs_changed()
             for job in joining:
                 if job["id"] in ids:
                     threading.Thread(target=join_worker, args=(cfg, job), daemon=True).start()
@@ -554,6 +584,7 @@ def join_worker(cfg, job):
         if target is not None:
             target.update(update)
             save_json(JOBS_PATH, jobs)
+            notify_jobs_changed()
         else:
             orphan = update.get("full_video")
     if orphan:

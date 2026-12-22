@@ -14,11 +14,38 @@ from PIL import Image, ImageOps
 from .comfy import comfy_download
 from .store import (
     AUDIO_EXT, FOLDERS_PATH, FPS, IMAGE_EXT, JOBS_PATH, JOIN_CRF, LIBRARY, OUTPUTS, VIDEO_EXT,
-    comfy_input_dir, load_json, safe_local_file, save_json,
+    comfy_input_dir, comfy_output_dir, load_json, safe_local_file, save_json,
 )
 
 
 LIBRARY_LOCK = threading.Lock()
+
+
+def local_comfy_output(cfg, fileinfo):
+    if not isinstance(fileinfo, dict) or fileinfo.get("type", "output") != "output":
+        return None
+    out_dir = comfy_output_dir(cfg)
+    if out_dir is None:
+        return None
+    path = safe_local_file(out_dir, str(fileinfo.get("subfolder") or ""), str(fileinfo.get("filename") or ""))
+    return path if path is not None and path.is_file() else None
+
+
+def atomic_copy_file(src, dest):
+    """Copy src to dest atomically via a temp file in dest.parent (safe across SSD <-> Drive FUSE)."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.stem}-", suffix=".tmp", delete=False) as out:
+            tmp = Path(out.name)
+            with Path(src).open("rb") as inp:
+                shutil.copyfileobj(inp, out, UPLOAD_CHUNK_BYTES)
+        tmp.replace(dest)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def library_index():
@@ -99,8 +126,10 @@ def add_asset_stream(cfg, filename, stream, content_length, folder=None):
     thumb = LIBRARY / f"{asset_id}_thumb.jpg"
     dest = inp / item["comfy_name"]
     tmp = None
+    thumb_tmp = None
     try:
-        with tempfile.NamedTemporaryFile(dir=LIBRARY, prefix=f".{asset_id}-", suffix=".tmp", delete=False) as upload:
+        # Stage and probe on local SSD (ComfyUI/input) instead of Google Drive FUSE, then write once to LIBRARY.
+        with tempfile.NamedTemporaryFile(dir=inp, prefix=f".{asset_id}-", suffix=ext, delete=False) as upload:
             tmp = Path(upload.name)
             remaining = content_length
             while remaining:
@@ -129,18 +158,25 @@ def add_asset_stream(cfg, filename, stream, content_length, folder=None):
                         raise ValueError("没有可解码的音轨")
             if im is not None:
                 im.thumbnail((360, 360))
-                im.save(thumb, quality=85)
+                with tempfile.NamedTemporaryFile(dir=inp, prefix=f".{asset_id}-thumb-", suffix=".jpg", delete=False) as tf:
+                    thumb_tmp = Path(tf.name)
+                im.save(thumb_tmp, quality=85)
                 item["thumb"] = thumb.name
         except (OSError, av.error.FFmpegError, IndexError, ValueError, Image.DecompressionBombError) as exc:
             raise ValueError(f"无法读取上传的{kind}文件：{exc}") from exc
-        tmp.replace(stored)
-        shutil.copyfile(stored, dest)
+        tmp.replace(dest)
+        tmp = None
+        atomic_copy_file(dest, stored)
+        if thumb_tmp is not None:
+            atomic_copy_file(thumb_tmp, thumb)
+            thumb_tmp.unlink(missing_ok=True)
+            thumb_tmp = None
         with LIBRARY_LOCK:
             index = library_index()
             index.insert(0, item)
             save_json(LIBRARY / "library.json", index)
     except BaseException:
-        for path in (tmp, stored, dest, thumb):
+        for path in (tmp, thumb_tmp, stored, dest, thumb):
             if path is not None:
                 path.unlink(missing_ok=True)
         raise
@@ -168,10 +204,14 @@ def add_output_to_library(cfg, job_id, folder=None):
         if known:
             return known
     info = job["image" if is_image else "video"]
-    with tempfile.TemporaryDirectory(dir=OUTPUTS) as work:
-        source = Path(work) / "download"
-        comfy_download(cfg, info, source)
-        item = _import_output(cfg, info["filename"], source, folder)
+    local_src = local_comfy_output(cfg, info)
+    if local_src is not None:
+        item = _import_output(cfg, info["filename"], local_src, folder)
+    else:
+        with tempfile.TemporaryDirectory(prefix="h3t-imp-") as work:
+            source = Path(work) / "download"
+            comfy_download(cfg, info, source)
+            item = _import_output(cfg, info["filename"], source, folder)
     if is_image:
         with LIBRARY_LOCK:
             index = library_index()

@@ -118,7 +118,9 @@ def wait_prompt(cfg, prompt_id, timeout=1800, cancel_check=None, on_queue_state=
                 ):
                     raise RuntimeError("提示词改写已中断")
                 return entry
-            time.sleep(1.0)
+            if MONITOR.wait_done(prompt_id, timeout=1.0):
+                # Terminal websocket event arrived; allow a brief moment for /history to flush without busy-spinning.
+                time.sleep(0.05)
     except Exception:
         if cancel_check is not None:
             cancel_prompt(cfg, prompt_id)
@@ -153,6 +155,31 @@ class Monitor(threading.Thread):
         self.state = {}          # prompt_id -> live state
         self.connected = False
         self.mutex = threading.Lock()
+        self._done_events = {}
+        self._terminal_listeners = []
+        self._max_state = 256
+
+    def add_terminal_listener(self, callback):
+        with self.mutex:
+            if callback not in self._terminal_listeners:
+                self._terminal_listeners.append(callback)
+
+    def wait_done(self, pid, timeout=1.0):
+        with self.mutex:
+            if self.state.get(pid, {}).get("done"):
+                return True
+            event = self._done_events.get(pid)
+            if event is None:
+                event = self._done_events[pid] = threading.Event()
+        return event.wait(timeout)
+
+    def _prune_state_locked(self):
+        if len(self.state) <= self._max_state:
+            return
+        done_pids = [pid for pid, st in self.state.items() if st.get("done")]
+        for pid in done_pids[:len(self.state) - self._max_state]:
+            self.state.pop(pid, None)
+            self._done_events.pop(pid, None)
 
     def run(self):
         while True:
@@ -224,9 +251,11 @@ class Monitor(threading.Thread):
         if not pid:
             return
         now = time.time()
+        listeners = ()
         with self.mutex:
             st = self.state.setdefault(pid, {"started": None, "node": None, "node_since": None, "steps": [],
                                              "max": 0, "nodes_seen": {}, "done": False})
+            was_done = st["done"]
             if kind == "execution_start":
                 st["started"] = now
             elif kind == "executing":
@@ -236,6 +265,7 @@ class Monitor(threading.Thread):
                 st["node"], st["node_since"] = node, now
                 if node is None:
                     st["done"] = True
+                    st.setdefault("finished", now)
             elif kind == "progress":
                 if data.get("node") in (N_SAMPLER, N_IMG_SAMPLER):
                     st["max"] = data.get("max", 0)
@@ -244,6 +274,17 @@ class Monitor(threading.Thread):
             elif kind in ("execution_success", "execution_error", "execution_interrupted"):
                 st["done"] = True
                 st["finished"] = now
+            if st["done"] and not was_done:
+                event = self._done_events.get(pid)
+                if event is not None:
+                    event.set()
+                listeners = tuple(self._terminal_listeners)
+                self._prune_state_locked()
+        for callback in listeners:
+            try:
+                callback()
+            except Exception:
+                pass
 
     def snapshot(self, pid):
         with self.mutex:
