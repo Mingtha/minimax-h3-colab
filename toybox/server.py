@@ -189,6 +189,9 @@ class Handler(BaseHTTPRequestHandler):
                 saved = store.save_ui_prefs(self.body_json())
                 return self.send_json({"ok": True, "prefs": saved})
             if url.path == "/api/sync/retry":
+                length = int(self.headers.get("Content-Length", 0))
+                if length > 0:
+                    self.rfile.read(length)
                 return self.send_json(store.retry_failed_drive_sync())
             cfg = store.load_config()
             if url.path == "/api/upload":
@@ -243,14 +246,19 @@ class Handler(BaseHTTPRequestHandler):
                 new = self.body_json()
                 store.save_config(new)
                 return self.send_json({"ok": True})
+            self.close_connection = True
             self.send_error(404)
         except media.UploadTooLarge as e:
+            self.close_connection = True
             self.send_json({"error": str(e)}, 413)
         except subprocess.CalledProcessError as e:
+            self.close_connection = True
             self.send_json({"error": "ffmpeg 失败：" + (e.stderr or b"").decode("utf-8", "replace")[-800:]}, 400)
         except (ValueError, RuntimeError, KeyError) as e:
+            self.close_connection = True
             self.send_json({"error": str(e)}, 400)
         except Exception as e:
+            self.close_connection = True
             self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
 
 
