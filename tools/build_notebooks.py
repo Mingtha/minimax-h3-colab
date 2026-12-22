@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-4"
-NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放、前端懒加载与耗时展示"
+NOTEBOOK_VERSION = "v2026.12.22-5"
+NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、支持笔记表单直填 HF_TOKEN、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放与前端懒加载"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -280,18 +280,28 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 ''' + COMMON_UI + SERVICE_HELPERS + r'''
 
-def _h3_token_state():
+def _h3_token_state(manual_token=''):
+    token = (manual_token or '').strip()
+    if token:
+        os.environ['HF_TOKEN'] = token
+        globals()['_h3_token_managed'] = True
+        return '已读取（表单）'
+    secret_state = '未配置'
     try:
         from google.colab import userdata
-        token = userdata.get('HF_TOKEN')
+        token = (userdata.get('HF_TOKEN') or '').strip()
     except Exception as exc:
         if type(exc).__name__ == 'NotebookAccessError':
-            return '已配置但未开启笔记本访问权限'
-        return '未配置'
-    if not token:
-        return '未配置'
-    os.environ['HF_TOKEN'] = token
-    return '已读取'
+            secret_state = '已配置但未开启笔记本访问权限'
+    if token:
+        os.environ['HF_TOKEN'] = token
+        globals()['_h3_token_managed'] = True
+        return '已读取（密钥）'
+    if globals().pop('_h3_token_managed', False):
+        os.environ.pop('HF_TOKEN', None)
+    if os.environ.get('HF_TOKEN', '').strip():
+        return '已读取（环境变量）'
+    return secret_state
 
 def _h3_require_gpu():
     import torch
@@ -364,7 +374,7 @@ def _h3_clone_many(repos, comfy, update=False):
 
 t0 = time.monotonic()
 torch, CAPABILITY, DRIVER = _h3_require_gpu()
-TOKEN_STATE = _h3_token_state()
+TOKEN_STATE = _h3_token_state(globals().get('HF_TOKEN', ''))
 os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
 os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
 COMFY = Path('/content/ComfyUI')
@@ -430,7 +440,10 @@ def requirements():
     paths = [dest / 'requirements.txt' for _, dest in REPOS[1:4]]
     return [COMFY / 'requirements.txt', *(p for p in paths if p.is_file())]
 ''' + ENV_INSTALL
-    return '#@title ① 检查环境与安装依赖\n' + ENV_TEMPLATE + r'''
+    return ('#@title ① 检查环境与安装依赖\n'
+            '#@markdown 可选：直接填入 Hugging Face 只读令牌（`hf_...`）；留空时自动读取左侧 Colab 密钥中的 `HF_TOKEN`（公开分享副本前请清空）。\n'
+            'HF_TOKEN = ""  #@param {type:"string"}\n'
+            + ENV_TEMPLATE + r'''
 LH = COMFY / 'custom_nodes/ComfyUI-ListHelper'
 REPOS = [COMFY_REPO, ('https://github.com/dseditor/ComfyUI-ListHelper.git', LH)]
 UPDATE_REPOS = False
@@ -445,7 +458,7 @@ def requirements():
 ''' + ENV_INSTALL + r'''
 FIX = COMFY / 'custom_nodes/colab_userdata_slash_fix'
 FIX.mkdir(parents=True, exist_ok=True)
-(FIX / '__init__.py').write_text(''' + repr(FIX_SRC) + ", encoding='utf-8')\n"
+(FIX / '__init__.py').write_text(''' + repr(FIX_SRC) + ", encoding='utf-8')\n")
 
 DOWNLOAD_HELPERS = r'''
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -1337,6 +1350,8 @@ INCLUDE_REWRITER = True  #@param {type:"boolean"}
 INSTALL_IMAGE = True  #@param {type:"boolean"}
 
 #@markdown ### 存储与密钥
+#@markdown 可选：直接填入 Hugging Face 只读令牌（`hf_...`）；留空时自动读取左侧 Colab 密钥中的 `HF_TOKEN`（公开分享副本前请清空）。
+HF_TOKEN = ""  #@param {type:"string"}
 #@markdown 素材库、作品与生成记录默认保存在「我的云端硬盘/H3Toybox」。
 SAVE_TO_DRIVE = True  #@param {type:"boolean"}
 #@markdown 勾选后密钥随数据目录保存（默认开启）。
@@ -1365,7 +1380,7 @@ COMFY_STEPS = '''| 步骤 | 操作 |
 | ② | 启动后台服务 |
 | ③ | 用 Colab 代理打开 ComfyUI，或用 ③-b 开备用隧道 |
 | ④ | 选择主模型并下载所需文件 |'''
-TOKEN_HINT = '默认配置 G4 GPU（同时兼容 A100 / L4 自动分档加速）。在左侧「密钥」添加只读 `HF_TOKEN` 并开启笔记本访问权限。'
+TOKEN_HINT = '默认配置 G4 GPU（同时兼容 A100 / L4 自动分档加速）。可在 ① 表单中直接填入只读 `HF_TOKEN`，或在左侧「密钥」中添加并开启笔记本访问权限。'
 
 
 def build_notebooks() -> dict[str, list[dict]]:
