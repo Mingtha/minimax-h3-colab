@@ -190,9 +190,6 @@ def _h3_hw_profile():
         vram_gib = min(vram_gib, cuda_vram) if vram_gib > 0 else cuda_vram
     except Exception:
         pass
-    # A100 40GB 在驱动预留显存后可能报告 40536 MiB，仍按标称容量选择模型常驻档。
-    if 'A100' in gpu_name and '40GB' in gpu_name and 39.5 <= vram_gib < 40:
-        vram_gib = 40.0
     return {'gpu_name': gpu_name, 'vram_gib': vram_gib, 'ram_gib': ram_gib,
             'cc_major': capability[0] if capability else 0}
 
@@ -202,14 +199,9 @@ def _h3_comfy_flags(comfy_dir, hw):
     if hw['vram_gib'] >= 64:
         base_flags.append('--highvram')
         labels.append('--highvram')
-    # --cache-ram <active> <inactive> 是“剩余可用内存下限（headroom）”，数值越小保留的缓存越多。
-    # 大内存（A100 40G/80G）留较小下限以充分利用内存缓存；L4（~53 GiB）保留更大余量防 OOM。
-    if hw['ram_gib'] >= 100:
-        cache = ['6', '10']
-    elif hw['ram_gib'] >= 70:
-        cache = ['8', '12']
-    else:
-        cache = ['10', '16']
+    # --cache-ram <active> <inactive> 是剩余可用内存下限（headroom），数值越小保留缓存越多。
+    # A100（≥100 GiB RAM）留 6/10 GiB 充分缓存；L4（~53 GiB RAM）留 10/16 GiB 防 OOM。
+    cache = ['6', '10'] if hw['ram_gib'] >= 100 else ['10', '16']
     base_flags.extend(['--cache-ram', *cache])
     labels.append(f"--cache-ram {' '.join(cache)}")
     if hw['cc_major'] >= 8:
@@ -1291,7 +1283,7 @@ for old in old_dirs:
 
 hw = _h3_hw_profile()
 server, accel_labels = _h3_start_comfy(COMFY, ['--output-directory', str(output_root)], hw)
-large_vram = hw['vram_gib'] >= 40
+large_vram = hw['vram_gib'] >= 64
 if large_vram:
     accel_labels.append('模型常驻')
 
