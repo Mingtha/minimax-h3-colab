@@ -335,12 +335,15 @@ def save_config(new):
                 sect.pop("has_key", None)
                 key = sect.get("api_key", "")
                 sect["api_key"] = "" if key == "__CLEAR__" else key.strip() or old[a][b].get("api_key", "")
-        secrets = {}
+        existing = load_json(SECRETS_PATH, {})
+        secrets = existing if isinstance(existing, dict) else {}
         for a, b in API_KEYS:
             sect = new.get(a, {}).get(b)
             key = sect.pop("api_key", "") if isinstance(sect, dict) else old[a][b].get("api_key", "")
             if key:
                 secrets[b] = key
+            else:
+                secrets.pop(b, None)
         stored = deep_merge(load_json(CONFIG_PATH, {}), new)
         _normalize_config(stored)
         for a, b in API_KEYS:  # ensure API keys stay in secrets.json only

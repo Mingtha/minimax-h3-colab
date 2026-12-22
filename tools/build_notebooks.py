@@ -8,8 +8,8 @@ from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
-NOTEBOOK_VERSION = "v2026.12.22-5"
-NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、支持笔记表单直填 HF_TOKEN、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放与前端懒加载"
+NOTEBOOK_VERSION = "v2026.12.22-6"
+NOTEBOOK_RELEASE_NOTE = "默认 G4 GPU（兼容 A100/L4 两档加速）、HF_TOKEN 表单直填并自动记忆到云端硬盘、Spark-Attn/多参考稀疏与 ForecastCache、本地直出播放与前端懒加载"
 
 API_PATH = ROOT / "workflows/H3_digital_human_api.json"
 SKILL_API_PATH = ROOT / "skills/h3-colab-digital-human/assets/workflow_api.json"
@@ -275,16 +275,73 @@ def intro(title: str, banner_name: str, rows: str, extra: str = "") -> dict:
     return md(f"{version_bar}\n\n![{title}]({banner(banner_name)})\n\n{rows}\n\n{extra}\n\n{MODEL_TABLE}")
 
 
-ENV_TEMPLATE = r'''import importlib.util, os, shutil, subprocess, sys, tempfile, time
+ENV_TEMPLATE = r'''import importlib.util, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 ''' + COMMON_UI + SERVICE_HELPERS + r'''
 
-def _h3_token_state(manual_token=''):
+def _h3_ensure_drive():
+    drive_root = Path('/content/drive/MyDrive')
+    if drive_root.is_dir():
+        return drive_root
+    from google.colab import drive
+    drive.mount('/content/drive')
+    return drive_root
+
+def _h3_resolve_data_dir():
+    data_dir = Path('/content/h3toybox_data')
+    if not globals().get('SAVE_TO_DRIVE'):
+        return data_dir, False
+    try:
+        return _h3_ensure_drive() / 'H3Toybox', True
+    except Exception as exc:
+        _h3_render('云端硬盘未挂载', _h3_grid([('本次保存目录', data_dir), ('挂载错误', exc)]), 'amber')
+        return data_dir, False
+
+def _h3_read_secrets(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+
+def _h3_write_secrets(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix='.secrets-', suffix='.tmp', mode='w', encoding='utf-8', delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            handle.write(json.dumps(data, ensure_ascii=False, indent=1))
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        return False
+
+def _h3_token_state(manual_token='', token_store=None, allow_drive_read=True):
     token = (manual_token or '').strip()
+    if token.upper() == '__CLEAR__':
+        os.environ.pop('HF_TOKEN', None)
+        globals().pop('_h3_token_managed', None)
+        if token_store is not None and token_store.is_file():
+            stored = _h3_read_secrets(token_store)
+            if isinstance(stored, dict) and 'hf_token' in stored:
+                stored.pop('hf_token', None)
+                _h3_write_secrets(token_store, stored)
+        return '已清除'
     if token:
         os.environ['HF_TOKEN'] = token
         globals()['_h3_token_managed'] = True
+        if token_store is not None:
+            stored = _h3_read_secrets(token_store)
+            if isinstance(stored, dict):
+                if stored.get('hf_token') == token or _h3_write_secrets(token_store, {**stored, 'hf_token': token}):
+                    return '已读取（表单，已存云端硬盘）'
         return '已读取（表单）'
     secret_state = '未配置'
     try:
@@ -297,6 +354,20 @@ def _h3_token_state(manual_token=''):
         os.environ['HF_TOKEN'] = token
         globals()['_h3_token_managed'] = True
         return '已读取（密钥）'
+    if allow_drive_read:
+        drive_store = token_store
+        if drive_store is None:
+            default_store = Path('/content/drive/MyDrive/H3Toybox/secrets.json')
+            if default_store.is_file():
+                drive_store = default_store
+        if drive_store is not None:
+            stored = _h3_read_secrets(drive_store)
+            raw = stored.get('hf_token') if isinstance(stored, dict) else None
+            saved_token = raw.strip() if isinstance(raw, str) else ''
+            if saved_token:
+                os.environ['HF_TOKEN'] = saved_token
+                globals()['_h3_token_managed'] = True
+                return '已读取（云端硬盘）'
     if globals().pop('_h3_token_managed', False):
         os.environ.pop('HF_TOKEN', None)
     if os.environ.get('HF_TOKEN', '').strip():
@@ -374,7 +445,13 @@ def _h3_clone_many(repos, comfy, update=False):
 
 t0 = time.monotonic()
 torch, CAPABILITY, DRIVER = _h3_require_gpu()
-TOKEN_STATE = _h3_token_state(globals().get('HF_TOKEN', ''))
+DATA, _h3_drive_ok = _h3_resolve_data_dir()
+_h3_token_store = (DATA / 'secrets.json') if (_h3_drive_ok and globals().get('SAVE_API_KEYS')) else None
+TOKEN_STATE = _h3_token_state(
+    globals().get('HF_TOKEN', ''),
+    token_store=_h3_token_store,
+    allow_drive_read=globals().get('SAVE_API_KEYS', True),
+)
 os.environ.setdefault('HF_XET_HIGH_PERFORMANCE', '1')
 os.environ.setdefault('HF_XET_CACHE', '/content/hf/xet')
 COMFY = Path('/content/ComfyUI')
@@ -869,9 +946,11 @@ DOWNLOAD_MODELS = r'''
 missing = _h3_disk_check(assets, selected, CLEAN_OTHER_MODELS)
 cache = None
 if USE_DRIVE_CACHE:
-    from google.colab import drive
-    drive.mount('/content/drive')
-    cache = Path('/content/drive/MyDrive/H3_models')
+    drive_root = Path('/content/drive/MyDrive')
+    if not drive_root.is_dir():
+        from google.colab import drive
+        drive.mount('/content/drive')
+    cache = drive_root / 'H3_models'
     cache.mkdir(parents=True, exist_ok=True)
 _h3_download(assets, missing, cache)
 SELECTED_UNET, SELECTED_STEPS = selected.name, DEFAULT_STEPS
@@ -1261,14 +1340,6 @@ if missing_env:
     raise RuntimeError(f'缺少 {"、".join(missing_env)}，请重跑 ①')
 _h3_stop(globals().get('toybox'))
 _h3_stop(globals().get('server'))
-DATA = Path('/content/h3toybox_data')
-if SAVE_TO_DRIVE:
-    try:
-        from google.colab import drive
-        drive.mount('/content/drive')
-        DATA = Path('/content/drive/MyDrive/H3Toybox')
-    except Exception as exc:
-        _h3_render('云端硬盘未挂载', _h3_grid([('本次保存目录', DATA), ('挂载错误', exc)]), 'amber')
 
 output_root = DATA / 'output'
 (output_root / 'H3Toybox').mkdir(parents=True, exist_ok=True)
@@ -1350,7 +1421,7 @@ INCLUDE_REWRITER = True  #@param {type:"boolean"}
 INSTALL_IMAGE = True  #@param {type:"boolean"}
 
 #@markdown ### 存储与密钥
-#@markdown 可选：直接填入 Hugging Face 只读令牌（`hf_...`）；留空时自动读取左侧 Colab 密钥中的 `HF_TOKEN`（公开分享副本前请清空）。
+#@markdown 可选：直接填入 Hugging Face 只读令牌（`hf_...`）；开启云端硬盘与密钥保存时会自动记忆到 `H3Toybox/secrets.json`，下次留空也能自动读取（填 `__CLEAR__` 可清除；公开分享副本前请清空）。
 HF_TOKEN = ""  #@param {type:"string"}
 #@markdown 素材库、作品与生成记录默认保存在「我的云端硬盘/H3Toybox」。
 SAVE_TO_DRIVE = True  #@param {type:"boolean"}
@@ -1380,7 +1451,7 @@ COMFY_STEPS = '''| 步骤 | 操作 |
 | ② | 启动后台服务 |
 | ③ | 用 Colab 代理打开 ComfyUI，或用 ③-b 开备用隧道 |
 | ④ | 选择主模型并下载所需文件 |'''
-TOKEN_HINT = '默认配置 G4 GPU（同时兼容 A100 / L4 自动分档加速）。可在 ① 表单中直接填入只读 `HF_TOKEN`，或在左侧「密钥」中添加并开启笔记本访问权限。'
+TOKEN_HINT = '默认配置 G4 GPU（同时兼容 A100 / L4 自动分档加速）。可在 ① 表单中直接填入只读 `HF_TOKEN`（Toybox 开启云端硬盘保存时会自动记忆），或在左侧「密钥」中添加并开启笔记本访问权限。'
 
 
 def build_notebooks() -> dict[str, list[dict]]:
