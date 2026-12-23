@@ -56,32 +56,28 @@ def code(source: str) -> dict:
     }
 
 
-def intro(title: str, steps: str) -> dict:
-    return md(
-        f"## {title}\n\n"
-        f"> 版本 `{NOTEBOOK_VERSION}` · 默认 G4 GPU（兼容 A100 / L4）\n\n"
-        f"{steps}"
-    )
+def intro(title: str, steps: str, note: str = "") -> dict:
+    lines = [
+        f"## {title} `{NOTEBOOK_VERSION}`",
+        f"默认 G4 GPU（兼容 A100 / L4）· {steps}",
+    ]
+    if note:
+        lines.append(note)
+    return md("\n\n".join(lines))
 
 
 def toybox_notebook() -> list[dict]:
     header = intro(
         "H3 Toybox",
-        "| 步骤 | 说明 |\n"
-        "|---|---|\n"
-        "| ① 一键部署并启动 | 挂载云端硬盘、装环境、下模型、启动网页 |\n"
-        "| ②-a 重新打开窗口 | 代理 404 时重开链接，不中断任务 |\n"
-        "| ②-b Cloudflare 隧道 | Colab 代理打不开时的备用链接 |\n"
-        "| 🔍 排错诊断 | 查看服务状态、资源与错误日志 |",
+        "① 部署启动 · ②-a 重开窗口 · ②-b 备用隧道 · 🔍 排错诊断",
+        "`HF_TOKEN` 填一次自动记到云盘（填 `__CLEAR__` 清除，分享前留空）；本地改写 ~7G，P-H3 生图 ~10G。",
     )
     cell_deploy = (
         "#@title ① 一键部署并启动 H3 Toybox\n"
         f"MODEL_PRESET = {DEFAULT_MODEL}  #@param {MODEL_CHOICES}\n"
-        "#@markdown **可选模型**（本地改写 ~7G / P-H3 生图 ~10G）\n"
+        'HF_TOKEN = ""  #@param {type:"string"}\n'
         'INCLUDE_REWRITER = True  #@param {type:"boolean"}\n'
         'INSTALL_IMAGE = True  #@param {type:"boolean"}\n'
-        "#@markdown **令牌与存储**（填一次 `HF_TOKEN` 自动记到云端硬盘，填 `__CLEAR__` 清除；公开分享前请留空）\n"
-        'HF_TOKEN = ""  #@param {type:"string"}\n'
         'SAVE_TO_DRIVE = True  #@param {type:"boolean"}\n'
         'SAVE_API_KEYS = True  #@param {type:"boolean"}\n'
         'USE_DRIVE_CACHE = False  #@param {type:"boolean"}\n'
@@ -118,21 +114,11 @@ def toybox_notebook() -> list[dict]:
 
 
 def comfy_notebook(digital: bool) -> list[dict]:
-    steps = (
-        "| 步骤 | 说明 |\n"
-        "|---|---|\n"
-        "| ① 安装环境 | 检查 GPU 与驱动，安装 ComfyUI |\n"
-        "| ② 启动服务 | 启动 ComfyUI 后台 |\n"
-        "| ③ / ③-b 打开界面 | Colab 代理或 Cloudflare 隧道 |\n"
-        "| ④ 下载模型 | 选择主模型并下载权重 |"
-    )
-    if digital:
-        steps += "\n| ⑤–⑦ 数字人生成 | 上传照片 → 填提示词与参数 → 生成视频 |"
-
-    header = intro("MiniMax H3 数字人" if digital else "MiniMax H3 ComfyUI", steps)
+    steps = "① 装环境 · ② 启动 · ③/③-b 打开 · ④ 下模型" + (" · ⑤ 传照片 · ⑥ 提示词 · ⑦ 生成" if digital else "") + " · 🔍 诊断"
+    header = intro("MiniMax H3 数字人" if digital else "MiniMax H3 ComfyUI", steps,
+                   "`HF_TOKEN` 可选，留空自动读 Colab 密钥。")
     cell_env = (
         "#@title ① 安装环境\n"
-        "#@markdown 可选填只读 `HF_TOKEN`，留空自动读 Colab 密钥。\n"
         'HF_TOKEN = ""  #@param {type:"string"}\n\n'
         + BOOTSTRAP_PULL
         + "rt.setup_comfy(hf_token=HF_TOKEN)\n"

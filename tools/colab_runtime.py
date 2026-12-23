@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.23-1"
+NOTEBOOK_VERSION = "v2026.12.23-2"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
@@ -1229,7 +1229,7 @@ def digital_prompt() -> None:
     update()
 
     STATE.prompt_widgets = {"prompt": prompt_box, "dur": dur_box, "mp": mp_box, "seed": seed_box, "steps": steps_box}
-    display(W.VBox([info_line, W.HBox([restore, clear, sync]), prompt_box, W.HBox([dur_box, mp_box, seed_box, steps_box])]))
+    display(W.VBox([info_line, W.HBox([restore, clear, sync]), prompt_box, dur_box, mp_box, seed_box, steps_box]))
 
 
 def digital_generate(auto_download: bool = True):
