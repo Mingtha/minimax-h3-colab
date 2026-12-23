@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.23-2"
+NOTEBOOK_VERSION = "v2026.12.23-3"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {

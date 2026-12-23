@@ -70,28 +70,27 @@ def toybox_notebook() -> list[dict]:
     header = intro(
         "H3 Toybox",
         "① 部署启动 · ②-a 重开窗口 · ②-b 备用隧道 · 🔍 排错诊断",
-        "`HF_TOKEN` 填一次自动记到云盘（填 `__CLEAR__` 清除，分享前留空）；本地改写 ~7G，P-H3 生图 ~10G。",
     )
     cell_deploy = (
-        "#@title ① 一键部署并启动 H3 Toybox\n"
-        f"MODEL_PRESET = {DEFAULT_MODEL}  #@param {MODEL_CHOICES}\n"
-        'HF_TOKEN = ""  #@param {type:"string"}\n'
-        'INCLUDE_REWRITER = True  #@param {type:"boolean"}\n'
-        'INSTALL_IMAGE = True  #@param {type:"boolean"}\n'
-        'SAVE_TO_DRIVE = True  #@param {type:"boolean"}\n'
-        'SAVE_API_KEYS = True  #@param {type:"boolean"}\n'
-        'USE_DRIVE_CACHE = False  #@param {type:"boolean"}\n'
-        'CLEAN_OTHER_MODELS = False  #@param {type:"boolean"}\n\n'
+        "#@title ① 一键部署并启动 H3 Toybox { single-column: true }\n"
+        f"主模型 = {DEFAULT_MODEL}  #@param {MODEL_CHOICES}\n"
+        'HF_TOKEN = ""  #@param {type:"string", placeholder:"可选，填一次自动记到云盘（__CLEAR__ 清除）"}\n'
+        '本地改写 = True  #@param {type:"boolean"}\n'
+        '生图功能 = True  #@param {type:"boolean"}\n'
+        '保存到云盘 = True  #@param {type:"boolean"}\n'
+        '云盘记密钥 = True  #@param {type:"boolean"}\n'
+        '云盘缓存模型 = False  #@param {type:"boolean"}\n'
+        '清理旧主模型 = False  #@param {type:"boolean"}\n\n'
         + BOOTSTRAP_PULL
         + """rt.deploy_toybox(
-    model_preset=MODEL_PRESET,
-    include_rewriter=INCLUDE_REWRITER,
-    install_image=INSTALL_IMAGE,
+    model_preset=主模型,
+    include_rewriter=本地改写,
+    install_image=生图功能,
     hf_token=HF_TOKEN,
-    save_to_drive=SAVE_TO_DRIVE,
-    save_api_keys=SAVE_API_KEYS,
-    use_drive_cache=USE_DRIVE_CACHE,
-    clean_other_models=CLEAN_OTHER_MODELS,
+    save_to_drive=保存到云盘,
+    save_api_keys=云盘记密钥,
+    use_drive_cache=云盘缓存模型,
+    clean_other_models=清理旧主模型,
 )
 """
     )
@@ -115,11 +114,10 @@ def toybox_notebook() -> list[dict]:
 
 def comfy_notebook(digital: bool) -> list[dict]:
     steps = "① 装环境 · ② 启动 · ③/③-b 打开 · ④ 下模型" + (" · ⑤ 传照片 · ⑥ 提示词 · ⑦ 生成" if digital else "") + " · 🔍 诊断"
-    header = intro("MiniMax H3 数字人" if digital else "MiniMax H3 ComfyUI", steps,
-                   "`HF_TOKEN` 可选，留空自动读 Colab 密钥。")
+    header = intro("MiniMax H3 数字人" if digital else "MiniMax H3 ComfyUI", steps)
     cell_env = (
-        "#@title ① 安装环境\n"
-        'HF_TOKEN = ""  #@param {type:"string"}\n\n'
+        "#@title ① 安装环境 { single-column: true }\n"
+        'HF_TOKEN = ""  #@param {type:"string", placeholder:"可选，留空自动读 Colab 密钥"}\n\n'
         + BOOTSTRAP_PULL
         + "rt.setup_comfy(hf_token=HF_TOKEN)\n"
     )
@@ -129,10 +127,10 @@ def comfy_notebook(digital: bool) -> list[dict]:
         + f"rt.launch_comfy(digital={digital!r})\n"
     )
     cell_open = (
-        "#@title ③ 打开 ComfyUI\n"
-        + ('DOWNLOAD_WORKFLOW_JSON = False  #@param {type:"boolean"}\n' if digital else "")
+        "#@title ③ 打开 ComfyUI { single-column: true }\n"
+        + ('下载工作流 = False  #@param {type:"boolean"}\n' if digital else "")
         + BOOTSTRAP_ENSURE
-        + ("rt.open_comfy(download_workflow=DOWNLOAD_WORKFLOW_JSON)\n" if digital else "rt.open_comfy()\n")
+        + ("rt.open_comfy(download_workflow=下载工作流)\n" if digital else "rt.open_comfy()\n")
     )
     cell_tunnel = (
         "#@title ③-b Cloudflare 备用隧道\n"
@@ -140,12 +138,12 @@ def comfy_notebook(digital: bool) -> list[dict]:
         + "rt.start_tunnel(8188, '/system_stats', 'ComfyUI', '②')\n"
     )
     cell_dl = (
-        "#@title ④ 下载模型\n"
-        f"MODEL_PRESET = {DEFAULT_MODEL}  #@param {MODEL_CHOICES}\n"
-        'USE_DRIVE_CACHE = False  #@param {type:"boolean"}\n'
-        'CLEAN_OTHER_MODELS = False  #@param {type:"boolean"}\n\n'
+        "#@title ④ 下载模型 { single-column: true }\n"
+        f"主模型 = {DEFAULT_MODEL}  #@param {MODEL_CHOICES}\n"
+        '云盘缓存模型 = False  #@param {type:"boolean"}\n'
+        '清理旧主模型 = False  #@param {type:"boolean"}\n\n'
         + BOOTSTRAP_ENSURE
-        + f"rt.download_comfy_models(MODEL_PRESET, use_drive_cache=USE_DRIVE_CACHE, clean_other_models=CLEAN_OTHER_MODELS, digital={digital!r})\n"
+        + f"rt.download_comfy_models(主模型, use_drive_cache=云盘缓存模型, clean_other_models=清理旧主模型, digital={digital!r})\n"
     )
     cells = [header, code(cell_env), code(cell_launch), code(cell_open), code(cell_tunnel), code(cell_dl)]
     if digital:
@@ -153,10 +151,10 @@ def comfy_notebook(digital: bool) -> list[dict]:
             code("#@title ⑤ 上传人物照片\n" + BOOTSTRAP_ENSURE + "rt.digital_upload()\n"),
             code("#@title ⑥ 提示词与参数\n" + BOOTSTRAP_ENSURE + "rt.digital_prompt()\n"),
             code(
-                "#@title ⑦ 生成视频\n"
-                'AUTO_DOWNLOAD = True  #@param {type:"boolean"}\n\n'
+                "#@title ⑦ 生成视频 { single-column: true }\n"
+                '自动下载 = True  #@param {type:"boolean"}\n\n'
                 + BOOTSTRAP_ENSURE
-                + "VIDEO_TASK = rt.digital_generate(auto_download=AUTO_DOWNLOAD)\n"
+                + "VIDEO_TASK = rt.digital_generate(auto_download=自动下载)\n"
             ),
         ])
     cells.append(code("#@title 🔍 排错诊断\n" + BOOTSTRAP_ENSURE + "rt.diagnose(check_toybox=False)\n"))
