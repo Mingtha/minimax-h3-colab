@@ -285,7 +285,6 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
 .lora-row .lname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lora-row select { width: auto; }
 .lora-row .hint { font-size: 11px; }
-.link-btn { border: 0; padding: 0; color: #3854a5; background: none; font: inherit; font-weight: 800; text-decoration: underline; cursor: pointer; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px; border-top: 3px solid var(--ink); background: #fffaf1; }
 
 /* folders */

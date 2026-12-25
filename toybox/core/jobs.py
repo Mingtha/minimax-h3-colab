@@ -151,8 +151,6 @@ def generate(cfg, req):
 def generate_image(cfg, req):
     if not req.get("prompt", "").strip():
         raise ValueError("请先写一段描述喔")
-    if not cfg["image"].get("installed", True):  # Colab: the picture models are an optional download
-        raise ValueError("这台还没有安装生图模型：回到 Colab 第 ② 个单元格勾选「INSTALL_IMAGE」再执行一次，然后重新运行 ③")
     needs_rewrite = req.get("rewrite") and not req.get("final_prompt")
     if needs_rewrite and cfg["rewriter"].get("provider", "local") not in ("gemini", "openai"):
         raise ValueError("图片的提示词改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用的改写模型）")

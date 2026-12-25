@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.23-3"
+NOTEBOOK_VERSION = "v2026.12.23-4"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
@@ -850,7 +850,7 @@ def _base_assets(model_preset: str) -> tuple[list, Path, dict]:
     return assets, selected, info
 
 
-def _toy_assets(model_preset: str, include_rewriter: bool, install_image: bool):
+def _toy_assets(model_preset: str):
     assets, selected, info = _base_assets(model_preset)
     model_dir = COMFY_DIR / "models"
     mirror = "dseditor/minimax-h3-studio-assets"
@@ -868,10 +868,8 @@ def _toy_assets(model_preset: str, include_rewriter: bool, install_image: bool):
         ("semantic_bridge/t8_compat/BUNNY_H3_ActionLogic_Bridge_V1_T8_Compat.safetensors", 0.03),
         ("latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16_V2.safetensors", 0.65),
     ]]
-    if include_rewriter:
-        assets.append((mirror, REWRITER_FILE, model_dir / REWRITER_FILE, 6.85))
-    if install_image:
-        assets += [("PrunaAI/P-H3-Image-Comfy", name, model_dir / name, size) for name, size in PH3_ASSETS]
+    assets.append((mirror, REWRITER_FILE, model_dir / REWRITER_FILE, 6.85))
+    assets += [("PrunaAI/P-H3-Image-Comfy", name, model_dir / name, size) for name, size in PH3_ASSETS]
     for name in ("VIDEO_PROMPT_WRITING_GUIDE_ref_en.md", "VIDEO_PROMPT_WRITING_GUIDE_base_en.md"):
         assets.append(("MiniMaxAI/MiniMax-H3", "docs/" + name, TOYBOX_DIR / "guides" / name, 0.0))
     return assets, selected, info
@@ -882,13 +880,12 @@ def _toy_assets(model_preset: str, include_rewriter: bool, install_image: bool):
 def deploy_toybox(
     *,
     model_preset: str,
-    include_rewriter: bool = True,
-    install_image: bool = True,
     hf_token: str = "",
     save_to_drive: bool = True,
     save_api_keys: bool = True,
     use_drive_cache: bool = False,
     clean_other_models: bool = False,
+    **_ignored,
 ) -> None:
     _require_gpu()
     data_dir, drive_ok = _resolve_data_dir(save_to_drive)
@@ -907,7 +904,7 @@ def deploy_toybox(
         update=True, reuse_env=True, hf_token=hf_token, token_store=token_store, allow_drive_read=save_api_keys,
     )
 
-    assets, selected, info = _toy_assets(model_preset, include_rewriter, install_image)
+    assets, selected, info = _toy_assets(model_preset)
     missing = _disk_check(assets, selected, clean_other_models)
     cache = (_ensure_drive() / "H3_models") if use_drive_cache else None
     if cache is not None:
@@ -961,11 +958,10 @@ def deploy_toybox(
     fast, normal = step_settings["fast"][0], step_settings["normal"][0]
 
     cfg["unet"] = active
-    image_installed = all((models / name).is_file() for name, _ in PH3_ASSETS)
-    rewriter_installed = (models / REWRITER_FILE).is_file()
     agent = cfg.get("agent") or {}
     cfg["agent"] = dict(agent, provider=agent.get("provider", "gemini"))
-    cfg["image"] = dict(cfg.get("image") or {}, engine="ph3", installed=image_installed)
+    cfg["image"] = dict(cfg.get("image") or {}, engine="ph3")
+    cfg["image"].pop("installed", None)
     ph3 = cfg["image"].get("ph3") or {}
     if ph3.get("unet"):
         ph3_model = Path(ph3["unet"].replace("\\", "/"))
@@ -990,10 +986,9 @@ def deploy_toybox(
     STATE.procs["toybox"] = toybox
     _wait_http("http://127.0.0.1:8190/api/config", "H3 Toybox", "/content/toybox.log", proc=toybox, tries=60)
 
-    rewriter_on = rewriter_installed and (cfg.get("rewriter") or {}).get("provider", "local") == "local"
+    rw_provider = (cfg.get("rewriter") or {}).get("provider", "local")
     print(f"[启动完成] 版本 {NOTEBOOK_VERSION} | 主模型 {active} ({fast}/{normal} 步)")
-    print(f"           P-H3 生图：{'已启用' if image_installed else '未安装'} | "
-          f"9B 本地改写：{'已启用' if rewriter_on else '未启用'} | 数据目录：{data_dir}")
+    print(f"           P-H3 生图：已启用 | 改写模型：{rw_provider} | 数据目录：{data_dir}")
     print(f"           硬件加速：{' / '.join(accel_labels) or '标准模式'}")
     from google.colab import output
     output.serve_kernel_port_as_window(8190, anchor_text="打开 H3 Toybox")

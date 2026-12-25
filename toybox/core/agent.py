@@ -12,7 +12,6 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from .comfy import list_rewriter_models
 from .jobs import cancel_job, generate, get_jobs_snapshot, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
 from .media import add_output_to_library, asset, folder_action, library_index, media_path
 from .rewriter import rewrite, rewrite_gemini, rewrite_local, rewrite_openai
@@ -130,24 +129,6 @@ def _resolve_auto_aspect(images):
     except Exception:
         pass
     return "9:16"
-
-
-def _effective_rewrite_cfg(cfg, run, run_id):
-    rw_cfg = copy.deepcopy(cfg)
-    if rw_cfg["rewriter"].get("provider", "local") != "local":
-        return rw_cfg
-    planner = run.get("planner")
-    if planner not in ("gemini", "openai"):
-        return rw_cfg
-    try:
-        models = list_rewriter_models(rw_cfg)
-    except Exception:
-        return rw_cfg
-    if rw_cfg["rewriter"].get("model") in models:
-        return rw_cfg
-    rw_cfg["rewriter"]["provider"] = planner
-    agent_log(run_id, f"未检测到本地 9B 改写模型，自动改用 {planner} 改写段落提示词")
-    return rw_cfg
 
 
 def agent_update(run_id, **fields):
@@ -381,7 +362,6 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
         elif agent_update(run_id, status="generating") is None:
             return
         plan = run["plan"]
-        rw_cfg = _effective_rewrite_cfg(cfg, run, run_id)
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
         for k in range(start, len(plan["segments"])):
             if run_id in AGENT_CANCEL:
@@ -400,7 +380,7 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
             if agent_update(run_id, segments=segs) is None:
                 return
-            req["final_prompt"] = rewrite(rw_cfg, req, cancel_check=lambda: run_id in AGENT_CANCEL)["prompt"]
+            req["final_prompt"] = rewrite(cfg, req, cancel_check=lambda: run_id in AGENT_CANCEL)["prompt"]
             if run_id in AGENT_CANCEL:
                 raise _AgentStopped()
             if next((r for r in agent_runs() if r["id"] == run_id), None) is None:

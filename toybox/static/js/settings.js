@@ -31,28 +31,17 @@ function syncAgentLimit(limit) {
   $("#agentSecondsVal").textContent = input.value;
 }
 
-// The rewriter is optional (Colab can skip its 7 GB download): without it, the switch turns off.
-export async function checkRewriter() {
+// Local 9B rewriter is always installed for video; image rewriting requires a remote provider (Gemini / OpenAI).
+export function checkRewriter() {
   const rw = state.config.config.rewriter;
-  const mode = state.mode;
   const remote = rw.provider && rw.provider !== "local";
-  // pictures are rewritten with Qwen's own spec, which only remote providers run (the local 9B is H3-only)
-  const imageLocal = mode === "image" && !remote;
-  let installed;
-  if (!remote) {
-    let models;
-    try { models = await api("api/models"); } catch (e) { if (!imageLocal) return; }
-    if (state.config.config.rewriter !== rw || state.mode !== mode) return;
-    installed = models?.includes(rw.model);
-  }
-  const ok = remote || (!imageLocal && installed);
-  $("#rewriteHintBtn").hidden = installed !== false;
+  const imageLocal = state.mode === "image" && !remote;
+  const ok = remote || !imageLocal;
   const sw = $("#useRewrite");
   sw.checked = ok ? state.useRewrite : false;
   sw.disabled = !ok;
   $("#btnRewrite").disabled = state.busy || !ok;
-  sw.closest("label").title = ok ? "" : imageLocal ? "图片的改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用）；Qwen 直接看得懂你的描述"
-    : "没有安装本地改写模型：可以在设置改用 Gemini 或 OpenAI 端点，或直接用你写的描述生成";
+  sw.closest("label").title = ok ? "" : "图片的改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用）；生图可直接用你写的描述生成";
   const name = { local: "本地小模型", gemini: "Gemini", openai: "OpenAI 端点" }[rw.provider || "local"];
   sw.closest("label").lastChild.textContent = ` ✨ 提示词改写（${name}）`;
 }
@@ -249,7 +238,6 @@ export function bindSettings() {
   $("#cfgUnet").addEventListener("change", renderModelSettings);
   $("#openSettings").addEventListener("click", () => openSettings());
   $("#activeModel").addEventListener("click", () => openSettings());
-  $("#rewriteHintBtn").addEventListener("click", () => openSettings("gemini"));
   $("#settings").addEventListener("submit", async e => {
     const button = $("#saveSettings");
     if (e.submitter !== button) return;
