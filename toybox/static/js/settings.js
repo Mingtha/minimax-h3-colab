@@ -68,8 +68,7 @@ export function updateFastHint() {
   const fast = $("#fastMode").checked;
   const { config, effective_steps } = state.config;
   const sparse = config.sparse_attention === "on" || (config.sparse_attention === "fast" && fast);
-  const sampler = fast ? "SelfLift" : "原生全分辨率";
-  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · ${sampler}${sparse ? " + 稀疏" : " + 全注意力"}`;
+  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · SelfLift${sparse ? " + 稀疏" : " + 全注意力"}`;
 }
 
 function renderModelSettings() {

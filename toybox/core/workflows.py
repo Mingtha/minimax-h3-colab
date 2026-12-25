@@ -328,24 +328,6 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
             "match_tail": True, "level_first_frame": True}}
         images, audio = ["mt", 0], ["mt", 1]
 
-    if not fast:
-        # Full-quality mode: native full-resolution SamplerCustom (no low-res SelfLift upscaling).
-        s_in = wf[N_SAMPLER]["inputs"]
-        wf[N_SAMPLER] = {
-            "class_type": "SamplerCustom",
-            "inputs": {
-                "model": s_in["model"],
-                "add_noise": True,
-                "noise_seed": seed_val,
-                "cfg": s_in["cfg"],
-                "positive": s_in["positive"],
-                "negative": s_in["negative"],
-                "sampler": s_in["sampler"],
-                "sigmas": s_in["sigmas"],
-                "latent_image": s_in["latent_image"],
-            },
-        }
-
     wf["cv"] = {"class_type": "CreateVideo", "inputs": {"images": images, "audio": audio, "fps": float(FPS)}}
     wf["sv"] = {"class_type": "SaveVideo", "inputs": {"video": ["cv", 0], "filename_prefix": _output_prefix("h3t"),
                                                       "format": "mp4", "format.codec": "h264"}}
