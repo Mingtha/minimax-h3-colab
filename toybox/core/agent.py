@@ -104,6 +104,8 @@ def agent_runs_snapshot(cfg):
     jobs_map = {j["id"]: j for j in get_jobs_snapshot(cfg)}
     lib_map = {i["id"]: i for i in library_index()}
     for run in runs:
+        if run.get("plan") and run.get("images"):
+            _normalize_plan_refs(run["plan"], [f"图片{i}" for i in range(1, len(run["images"]) + 1)])
         for seg in run.get("segments") or []:
             if not isinstance(seg, dict):
                 continue
@@ -197,13 +199,93 @@ def spoken(seg):
     return "".join(str(d.get("line", "")) for d in seg.get("dialogue") or [] if isinstance(d, dict))
 
 
+_REF_LABEL_RE = re.compile(r"^(?:@)?(?:图片|圖片|图|圖|picture|image|img)?\s*(\d+)$", re.IGNORECASE)
+
+
+def _normalize_ref_label(raw, labels):
+    """Normalize planner ref variants ('@图片1', '<Picture 1>', 'Image 1', '1') into canonical '图片N'."""
+    if not isinstance(raw, (str, int)):
+        return None
+    s = str(raw).strip().strip("<>《》「」\"' ")
+    if s in labels:
+        return s
+    m = _REF_LABEL_RE.match(s)
+    if m:
+        cand = f"图片{int(m.group(1))}"
+        if cand in labels:
+            return cand
+    return None
+
+
+def _normalize_plan_refs(plan, labels):
+    """Normalize bible.characters[*].ref and infer/restore missing segment refs so images are never dropped."""
+    if not isinstance(plan, dict) or not labels:
+        return []
+    bad_refs = []
+    bible = plan.get("bible")
+    char_by_name = []
+    if isinstance(bible, dict) and isinstance(bible.get("characters"), list):
+        for c in bible["characters"]:
+            if not isinstance(c, dict):
+                continue
+            norm = _normalize_ref_label(c.get("ref"), labels)
+            if norm:
+                c["ref"] = norm
+                name = str(c.get("name") or "").strip()
+                if name:
+                    char_by_name.append((name, norm))
+    segs = plan.get("segments")
+    if not isinstance(segs, list):
+        return bad_refs
+    mention_re = re.compile(r"@?(?:图片|圖片|Picture|Image)\s*(\d+)", re.IGNORECASE)
+    for k, seg in enumerate(segs, 1):
+        if not isinstance(seg, dict):
+            continue
+        raw_refs = seg.get("refs")
+        if isinstance(raw_refs, str):
+            raw_refs = [x.strip() for x in re.split(r"[,，、\s]+", raw_refs) if x.strip()]
+        elif not isinstance(raw_refs, list):
+            raw_refs = []
+        norm_refs = []
+        bad = []
+        for r in raw_refs:
+            nr = _normalize_ref_label(r, labels)
+            if nr:
+                if nr not in norm_refs:
+                    norm_refs.append(nr)
+            else:
+                bad.append(r)
+        if bad:
+            bad_refs.append((k, bad))
+        # Also auto-bind any character named in action/dialogue/end_state, or explicit 图片N mentions
+        blob = "\n".join([
+            str(seg.get("action") or ""),
+            str(seg.get("end_state") or ""),
+            " ".join(f"{d.get('who', '')} {d.get('line', '')}" for d in (seg.get("dialogue") or []) if isinstance(d, dict)),
+        ])
+        for m in mention_re.finditer(blob):
+            cand = f"图片{int(m.group(1))}"
+            if cand in labels and cand not in norm_refs:
+                norm_refs.append(cand)
+        for name, ref in char_by_name:
+            if name in blob and ref not in norm_refs:
+                norm_refs.append(ref)
+        # Never drop all tray reference images on a segment when references were supplied
+        if not norm_refs:
+            norm_refs = list(labels)
+        seg["refs"] = norm_refs
+    return bad_refs
+
+
 def check_contract(plan, labels, total):
-    """Local contract checks. Mechanical slips (durations) are fixed here; content problems are returned
+    """Local contract checks. Mechanical slips (durations, ref formatting) are fixed here; content problems are returned
     as a list for one correction round, the way T8's quality layer sends a prompt back."""
     errors, fixes = [], []
     segs = plan.get("segments") if isinstance(plan, dict) else None
     if not isinstance(segs, list) or not segs:
         return plan, ["没有 segments 数组"], fixes
+    for k, bad in _normalize_plan_refs(plan, labels):
+        errors.append(f"第 {k} 段的 refs 用了不存在的标签 {bad}（只能用 {labels}）")
     for k, seg in enumerate(segs, 1):
         if not isinstance(seg, dict):
             errors.append(f"第 {k} 段不是对象")
@@ -216,10 +298,6 @@ def check_contract(plan, labels, total):
             fixes.append(f"第 {k} 段 {sec:g} 秒 → 限制在 4–15 秒")
             sec = min(15.0, max(4.0, sec or 8.0))
         seg["seconds"] = sec
-        bad = [r for r in seg.get("refs") or [] if r not in labels]
-        if bad:
-            errors.append(f"第 {k} 段的 refs 用了不存在的标签 {bad}（只能用 {labels}）")
-        seg["refs"] = [r for r in seg.get("refs") or [] if r in labels]
         if len(str(seg.get("action", ""))) < 15:
             errors.append(f"第 {k} 段的 action 太短，要写出看得见的具体动作和镜头")
         if not str(seg.get("end_state", "")).strip():
@@ -276,17 +354,26 @@ def agent_plan(cfg, run, revise=None):
     return plan, {"seconds": round(time.time() - t0, 1), "rounds": rounds, "errors": errors, "fixes": fixes}
 
 
-def segment_prompt(plan, k):
+def segment_prompt(plan, k, labels=None):
     """A 🧸 参考 prompt for segment k: bible facts the segment needs, then what happens, all in plain Chinese
     with @图片N tags. The 9B rewriter turns it into the official Ref2VA prompt."""
     seg, bible = plan["segments"][k], plan.get("bible") or {}
-    refs = seg.get("refs") or []
+    refs = []
+    for r in seg.get("refs") or []:
+        nr = _normalize_ref_label(r, labels) if labels else (str(r).strip().lstrip("@") or None)
+        if nr and nr not in refs:
+            refs.append(nr)
+    if not refs and labels:
+        refs = list(labels)
     lines = [x for x in (bible.get("style"), bible.get("location")) if x]
     used = set()
     for c in bible.get("characters") or []:
-        if isinstance(c, dict) and c.get("ref") in refs:
-            lines.append(f"{c.get('name', '')}（@{c['ref']}）：{c.get('look', '')}")
-            used.add(c["ref"])
+        if not isinstance(c, dict):
+            continue
+        cref = _normalize_ref_label(c.get("ref"), labels) if labels else str(c.get("ref") or "").strip().lstrip("@")
+        if cref and cref in refs:
+            lines.append(f"{c.get('name', '')}（@{cref}）：{c.get('look', '')}")
+            used.add(cref)
     for r in refs:
         if r not in used:
             lines.append(f"参考 @{r}")
@@ -362,6 +449,7 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
         elif agent_update(run_id, status="generating") is None:
             return
         plan = run["plan"]
+        labels = [f"图片{i}" for i in range(1, len(run.get("images") or []) + 1)]
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
         for k in range(start, len(plan["segments"])):
             if run_id in AGENT_CANCEL:
@@ -373,7 +461,7 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
             tray = [{"id": aid, "use_audio": True, "extend": False} for aid in run["images"]]
             if prev_asset and run.get("chain", True):
                 tray.append({"id": prev_asset, "use_audio": True, "extend": True})
-            req = {"mode": "ref", "prompt": segment_prompt(plan, k), "tray": tray, "seconds": seg["seconds"],
+            req = {"mode": "ref", "prompt": segment_prompt(plan, k, labels=labels), "tray": tray, "seconds": seg["seconds"],
                    "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
                    "skill": run.get("skill", ""), "fast": bool(run.get("fast", True)), "seed": None}
             segs = cur_run["segments"]

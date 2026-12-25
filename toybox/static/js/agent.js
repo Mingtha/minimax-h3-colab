@@ -41,12 +41,17 @@ function runCard(r) {
     const prog = st === "generating" && seg.progress
       ? `<div class="seg-prog"><div class="bar"><i style="width:${Math.min(100, Math.max(0, seg.progress.percent || 0))}%"></i></div><span class="hint">${seg.progress.percent || 0}% · ${esc(fmtEta(seg.progress.eta))}</span></div>`
       : "";
+    const refs = (s.refs || []).map(x => `<span class="sref">@${esc(String(x).replace(/^@/, ""))}</span>`).join("");
     const btns = [];
     if (st === "done" && seg.preview_url) btns.push(`<button class="pill small mint" data-ract="preview-seg" data-url="${esc(seg.preview_url)}">▶ 预览</button>`);
     if (!activeRun(r)) btns.push(`<button class="pill small" data-ract="edit-seg" data-seg="${i}">编辑</button>`);
     return `<div class="aseg"><div><div class="sno">第 ${i + 1} 段</div><div>${s.seconds}s</div><span class="sst ${st}">${SEG_STATUS[st] || st}</span>${btns.length ? `<div class="seg-btns">${btns.join("")}</div>` : ""}</div>
-      <div>${esc(s.action)}${lines}<div class="hint">结尾：${esc(s.end_state)}</div>${prog}</div></div>`;
+      <div>${refs ? `<div class="srefs">${refs}</div>` : ""}${esc(s.action)}${lines}<div class="hint">结尾：${esc(s.end_state)}</div>${prog}</div></div>`;
   }).join("");
+  const chars = ((plan.bible && plan.bible.characters) || [])
+    .filter(c => c && (c.name || c.ref))
+    .map(c => `${esc(c.name || "")}${c.ref ? `（@${esc(String(c.ref).replace(/^@/, ""))}）` : ""}`)
+    .join(" · ");
   const fin = r.final && jobVideos(r.final)[0];
   const hasDoneSeg = (r.segments || []).some(s => s?.status === "done");
   return `<div class="run" data-id="${r.id}">
@@ -58,6 +63,7 @@ function runCard(r) {
         <button class="pill small" data-ract="del" title="删除此短片剧本记录">删除</button>
       </div></div>
     ${plan.logline ? `<div class="logline">${esc(plan.logline)}</div>` : ""}
+    ${chars ? `<div class="hint" style="margin-bottom:6px">角色绑定：${chars}</div>` : ""}
     <div class="rmeta"><span>${RUN_STATUS[r.status] || r.status}</span><span>${r.total} 秒</span><span>${r.aspect} ${r.resolution}</span>
       <span>${PLANNER_LABEL[r.planner] || esc(r.planner || "")}</span>
       <span>${r.fast === false ? "全画质" : "快速"}</span>

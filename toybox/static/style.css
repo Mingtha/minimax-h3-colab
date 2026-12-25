@@ -339,6 +339,8 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
 .seg-prog .bar i { display: block; height: 100%; background: var(--blue); }
 .seg-btns { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 5px; }
 .seg-btns .pill.small { padding: 2px 8px; font-size: 12px; box-shadow: 0 2px 0 var(--ink); }
+.srefs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.sref { font-size: 11px; font-weight: 800; color: var(--img); background: #e9fbf2; border: 1.5px solid var(--ink); border-radius: 999px; padding: 0 6px; }
 .aseg .line { color: #b0306b; font-weight: 800; }
 .aseg.seg-edit { grid-template-columns: 1fr; }
 .seg-edit label { display: grid; gap: 4px; font-weight: 800; }
