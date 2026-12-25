@@ -1,15 +1,18 @@
 """Generation graphs, reference resolution and ETA estimates."""
 import random
 import re
+import tempfile
 import time
 import uuid
+from pathlib import Path
 
-from .comfy import N_IMG_SAMPLER, N_SAMPLER, list_loras
-from .media import asset, last_frame, library_index
+from .comfy import N_IMG_SAMPLER, N_SAMPLER, comfy_download, list_loras
+from .media import asset, last_frame, library_index, probe_video
 from .store import (
-    DEFAULT_CONFIG, DEFAULT_STATS, FPS, LIBRARY, REF_IMAGE_SIZE_MODES, REF_WORK, STATS_LOCK, STATS_PATH, TEMPLATE_PATH,
+    DEFAULT_CONFIG, DEFAULT_STATS, FPS, JOBS_PATH, LIBRARY, REF_IMAGE_SIZE_MODES, REF_WORK, STATS_LOCK, STATS_PATH,
+    TEMPLATE_PATH,
     comfy_input_dir, drive_sync_status, ensure_comfy_input, load_config, load_json, load_ui_prefs, public_config,
-    resolve_library_file, save_json,
+    local_comfy_output, resolve_library_file, safe_local_file, save_json,
 )
 
 
@@ -178,13 +181,37 @@ def resolve_mentions(text, tray):
     return MENTION_RE.sub(repl, text), chosen
 
 
-def extend_source(req):
-    """The tray video marked for extension (ref mode only), or None."""
+def _extend_job_source(cfg, job_id):
+    job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == job_id), None)
+    info = job.get("video") if job and job.get("status") == "done" else None
+    if not isinstance(info, dict) or not info.get("filename"):
+        raise ValueError("找不到已完成的延伸任务视频")
+    path = local_comfy_output(cfg, info)
+    if path is None:
+        inp = comfy_input_dir(cfg, required=True)
+        path = safe_local_file(inp, f"h3t_prev_{job_id}.mp4")
+        if path is None:
+            raise ValueError("延伸任务视频路径无效")
+        if not path.is_file():
+            with tempfile.TemporaryDirectory(dir=inp, prefix=".h3t-prev-") as work:
+                downloaded = Path(work) / path.name
+                comfy_download(cfg, info, downloaded)
+                downloaded.replace(path)
+    _, _, has_audio, width, height = probe_video(path)
+    return {"id": f"job_{job_id}", "job_id": job_id, "name": f"短片上一段 ({job_id[:8]})", "kind": "video",
+            "path": str(path), "width": width, "height": height, "has_audio": has_audio}
+
+
+def extend_source(req, cfg=None):
+    """The job output or tray video marked for extension (ref mode only), or None."""
     if req.get("mode", "ref") != "ref":
         return None
     marked = [t for t in req.get("tray", []) if t.get("extend")]
-    if len(marked) > 1:
+    job_id = req.get("extend_job_id")
+    if len(marked) > 1 or (job_id and marked):
         raise ValueError("一次只能标记一段视频作为延伸")
+    if job_id:
+        return _extend_job_source(cfg or load_config(), job_id)
     if not marked:
         return None
     item = asset(marked[0]["id"])
@@ -196,10 +223,16 @@ def extend_source(req):
 def extend_last_frame(cfg, src):
     """Save the source's last frame into ComfyUI's input folder; the new clip continues from it."""
     name = f"h3t_last_{src['id']}.jpg"
-    path = comfy_input_dir(cfg, required=True) / name
+    inp = comfy_input_dir(cfg, required=True)
+    path = safe_local_file(inp, name) if src.get("job_id") else inp / name
+    if path is None:
+        raise ValueError("延伸任务视频路径无效")
     if not path.exists():
-        source_path = resolve_library_file(cfg, src["file"]) or (LIBRARY / src["file"])
-        last_frame(source_path).convert("RGB").save(path, quality=95)
+        source_path = Path(src["path"]) if src.get("path") else (resolve_library_file(cfg, src["file"]) or (LIBRARY / src["file"]))
+        with tempfile.TemporaryDirectory(dir=inp, prefix=".h3t-last-") as work:
+            frame = Path(work) / name
+            last_frame(source_path).convert("RGB").save(frame, quality=95)
+            frame.replace(path)
     return {"id": f"last_{src['id']}", "name": "延伸来源最后一帧", "kind": "image", "comfy_name": name,
             "path": str(path), "extend_frame": True}
 
@@ -212,9 +245,10 @@ def collect(cfg, req, text):
         for items in chosen.values():
             for item in items:
                 ensure_comfy_input(cfg, item)
-        src = extend_source(req)
+        src = extend_source(req, cfg=cfg)
         if src:
-            ensure_comfy_input(cfg, src)
+            if not src.get("path"):
+                ensure_comfy_input(cfg, src)
             chosen["image"].append(extend_last_frame(cfg, src))
         return tagged, chosen, "Ref2VA", src
     chosen = {"image": [], "video": [], "audio": []}

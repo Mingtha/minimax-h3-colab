@@ -239,8 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 agent.agent_stop(self.body_json()["id"])
                 return self.send_json({"ok": True})
             if url.path == "/api/agent/delete":
-                b = self.body_json()
-                return self.send_json(agent.agent_delete(cfg, b["id"], delete_folder=bool(b.get("delete_folder", False))))
+                return self.send_json(agent.agent_delete(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/cancel":
                 return self.send_json(jobs.cancel_job(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/retry":

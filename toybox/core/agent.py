@@ -14,12 +14,15 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .comfy import comfy_download
-from .jobs import cancel_job, generate, get_jobs_snapshot, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
-from .media import add_output_to_library, asset, folder_action, join_many_clips, library_index, media_path
+from .jobs import (
+    cancel_job, generate, get_jobs_snapshot, hold_extend_source, job_state_seq, notify_jobs_changed, refresh_jobs,
+    wait_jobs_change,
+)
+from .media import asset, join_many_clips, media_path
 from .rewriter import is_refusal, rewrite, rewrite_gemini, rewrite_local, rewrite_openai
 from .store import (
     AGENT_PATH, JOBS_PATH, LOCAL_OUTPUTS, OUTPUTS, atomic_copy_file, load_json, local_comfy_output,
-    resolve_output_file, safe_local_file, save_json, sync_file_to_drive, unlink_on_drive,
+    safe_local_file, save_json, sync_file_to_drive, unlink_on_drive,
 )
 from .workflows import ASPECTS, dims
 
@@ -60,8 +63,6 @@ AGENT_REVISE = """下面是目前这部短片的规划 JSON。用户想修改：
 目前的规划：
 {plan}"""
 AGENT_LOCK = threading.Lock()
-# Keep a segment import from racing with deletion of its run's library folder.
-AGENT_IMPORT_LOCK = threading.Lock()
 AGENT_CANCEL = set()
 AGENT_QUEUE = queue.Queue()
 AGENT_DISPATCHER_LOCK = threading.Lock()
@@ -84,7 +85,7 @@ def agent_runs():
     return load_json(AGENT_PATH, [])
 
 
-def _segment_preview_url(seg, job, lib_map):
+def _segment_preview_url(seg, job):
     if job:
         vid = job.get("video")
         if isinstance(vid, dict) and vid.get("filename"):
@@ -98,9 +99,15 @@ def _segment_preview_url(seg, job, lib_map):
             return f"outputs/{urllib.parse.quote(job['full_video'])}"
     if seg.get("video"):
         return f"outputs/{urllib.parse.quote(seg['video'])}"
-    item = lib_map.get(seg.get("asset"))
-    if item and item.get("file"):
-        return f"library/{urllib.parse.quote(item['file'])}"
+    return None
+
+
+def _seg_chain_job(cfg, seg, jobs_map):
+    job_id = seg.get("job")
+    job = jobs_map.get(job_id)
+    video = job.get("video") if job and job.get("status") == "done" else None
+    if isinstance(video, dict) and (video.get("filename") or local_comfy_output(cfg, video)):
+        return job_id
     return None
 
 
@@ -109,7 +116,6 @@ def agent_runs_snapshot(cfg):
     if not runs:
         return runs
     jobs_map = {j["id"]: j for j in get_jobs_snapshot(cfg)}
-    lib_map = {i["id"]: i for i in library_index()}
     for run in runs:
         if run.get("plan") and run.get("images"):
             _normalize_plan_refs(run["plan"], [f"图片{i}" for i in range(1, len(run["images"]) + 1)])
@@ -120,7 +126,7 @@ def agent_runs_snapshot(cfg):
             if seg.get("status") == "generating" and job and job.get("progress"):
                 seg["progress"] = job["progress"]
             if seg.get("status") == "done":
-                url = _segment_preview_url(seg, job, lib_map)
+                url = _segment_preview_url(seg, job)
                 if url:
                     seg["preview_url"] = url
     return runs
@@ -448,14 +454,12 @@ def wait_job(cfg, job_id, run_id):
         wait_jobs_change(seq, timeout=2.0)
 
 
-def _finish_agent_run(cfg, run, jobs, items):
+def _finish_agent_run(cfg, run, jobs):
     run_id = run["id"]
     segs = run["segments"]
-    last = segs[-1]
-    last_job = jobs.get(last.get("job"), {})
-    old_final = last.get("video") or last_job.get("full_video")
-    if len(segs) == 1 or (old_final and not last.get("clip")):
-        agent_update(run_id, status="done", final={"full_video": old_final, "video": last_job.get("video")})
+    if len(segs) == 1:
+        last_job = jobs.get(segs[0].get("job"), {})
+        agent_update(run_id, status="done", final={"video": last_job.get("video")})
         return
 
     agent_log(run_id, f"全部 {len(segs)} 段已生成，正在一次性拼接成片…")
@@ -467,29 +471,9 @@ def _finish_agent_run(cfg, run, jobs, items):
     with tempfile.TemporaryDirectory(prefix="h3t-agent-") as work:
         work_dir = Path(work)
         clips = []
-        # Legacy extension runs may already have a cumulative prefix. Use it once when resuming.
-        start = 0
-        for i in range(len(segs) - 2, -1, -1):
-            seg = segs[i]
-            if not seg.get("clip") and seg.get("video"):
-                path = resolve_output_file(seg["video"])
-                item = items.get(seg.get("asset"))
-                if path is None and item and (item.get("file") or item.get("path")):
-                    library_path = media_path(item, cfg)
-                    if library_path.is_file():
-                        path = library_path
-                if path is not None:
-                    clips.append(path)
-                    start = i + 1
-                    break
-        for i, seg in enumerate(segs[start:], start):
+        for i, seg in enumerate(segs):
             info = jobs.get(seg.get("job"), {}).get("video")
             path = local_comfy_output(cfg, info)
-            item = items.get(seg.get("asset"))
-            if path is None and item and (item.get("file") or item.get("path")):
-                library_path = media_path(item, cfg)
-                if library_path.is_file() and (seg.get("clip") or not seg.get("video") or not run.get("chain", True)):
-                    path = library_path
             if path is None:
                 if not info:
                     raise RuntimeError(f"找不到第 {i + 1} 段的视频文件")
@@ -543,12 +527,6 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                 agent_log(run_id, f"修改：{revise} → " + ("已更新剧本" if plan_only else f"从第 {start + 1} 段开始重做"))
             segs = (run.get("segments") or [])[:start] + [{"status": "waiting"} for _ in plan["segments"][start:]]
             next_status = "planned" if plan_only else "generating"
-            title = str(plan.get("title") or "").strip()
-            if run.get("folder") and title:
-                try:
-                    folder_action({"action": "rename", "id": run["folder"], "name": "🤖 " + title})
-                except Exception:
-                    logging.getLogger(__name__).exception("短片素材文件夹改名失败")
             run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status=next_status, final=None)
             if run is None:
                 return
@@ -561,8 +539,8 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
             return
         plan = run["plan"]
         labels = [f"图片{i}" for i in range(1, len(run.get("images") or []) + 1)]
-        prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
-        new_jobs, new_items = {}, {}
+        prev_seg = run["segments"][start - 1] if start > 0 else None
+        jobs = {job["id"]: job for job in load_json(JOBS_PATH, [])}
         for k in range(start, len(plan["segments"])):
             if run_id in AGENT_CANCEL:
                 raise _AgentStopped()
@@ -571,21 +549,24 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                 return
             seg = plan["segments"][k]
             tray = [{"id": aid, "use_audio": True, "extend": False} for aid in run["images"]]
-            if prev_asset and run.get("chain", True):
-                tray.append({"id": prev_asset, "use_audio": True, "extend": True})
             req = {"mode": "ref", "prompt": segment_prompt(plan, k, labels=labels), "tray": tray, "seconds": seg["seconds"],
                    "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
                    "skill": run.get("skill", ""), "fast": bool(run.get("fast", True)), "seed": None, "skip_join": True}
+            if prev_seg and run.get("chain", True):
+                prev_job_id = _seg_chain_job(cfg, prev_seg, jobs)
+                if prev_job_id:
+                    req["extend_job_id"] = prev_job_id
             segs = cur_run["segments"]
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
             if agent_update(run_id, segments=segs) is None:
                 return
-            req["final_prompt"] = rewrite(cfg, req, cancel_check=lambda: run_id in AGENT_CANCEL)["prompt"]
-            if run_id in AGENT_CANCEL:
-                raise _AgentStopped()
-            if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
-                return
-            job = generate(cfg, req)
+            with hold_extend_source(cfg, req.get("extend_job_id")):
+                req["final_prompt"] = rewrite(cfg, req, cancel_check=lambda: run_id in AGENT_CANCEL)["prompt"]
+                if run_id in AGENT_CANCEL:
+                    raise _AgentStopped()
+                if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+                    return
+                job = generate(cfg, req)
             segs[k].update(status="generating", job=job["id"])
             if agent_update(run_id, segments=segs) is None:
                 try:
@@ -594,25 +575,19 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                     pass
                 return
             job = wait_job(cfg, job["id"], run_id)
-            with AGENT_IMPORT_LOCK:
-                if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
-                    return
-                item = add_output_to_library(cfg, job["id"], run.get("folder"))
-            prev_asset = item["id"]
-            new_jobs[job["id"]], new_items[item["id"]] = job, item
-            segs[k].update(status="done", asset=item["id"], video=None, clip=True)
+            if not job.get("video"):
+                raise RuntimeError(f"找不到第 {k + 1} 段的视频文件")
+            jobs[job["id"]] = job
+            segs[k].update(status="done", job=job["id"], video=None, clip=True)
             if agent_update(run_id, segments=segs) is None:
                 return
-        jobs = {job["id"]: job for job in load_json(JOBS_PATH, [])}
-        jobs.update(new_jobs)
-        items = {item["id"]: item for item in library_index()}
-        items.update(new_items)
+            prev_seg = segs[k]
         current = next((r for r in agent_runs() if r["id"] == run_id), None)
         if current is None:
             return
         if run_id in AGENT_CANCEL:
             raise _AgentStopped()
-        _finish_agent_run(cfg, current, jobs, items)
+        _finish_agent_run(cfg, current, jobs)
         agent_log(run_id, "完成 🎬")
     except _AgentStopped:
         with AGENT_LOCK:
@@ -674,11 +649,10 @@ def agent_start(cfg, b):
         aspect = _resolve_auto_aspect(images)
     plan_only = bool(b.get("plan_only", False))
     run_id = uuid.uuid4().hex[:10]
-    folder = folder_action({"action": "create", "name": "🤖 " + b["instruction"][:12]})[-1]["id"]
     run = {"id": run_id, "created": time.time(), "status": "queued", "instruction": b["instruction"], "images": images,
            "total": total, "aspect": aspect,
            "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"), "skill": b.get("skill", ""),
-           "chain": bool(b.get("chain", True)), "fast": bool(b.get("fast", True)), "folder": folder,
+           "chain": bool(b.get("chain", True)), "fast": bool(b.get("fast", True)), "folder": None,
            "planner": b.get("planner") if b.get("planner") in VALID_PLANNERS else cfg["agent"]["provider"], "log": []}
     with AGENT_LOCK:
         runs = agent_runs()
@@ -765,8 +739,10 @@ def agent_edit_segment(cfg, b):
         if not stay_planned and index > 0:
             if len(old_segments) < index or any(s.get("status") != "done" for s in old_segments[:index]):
                 raise ValueError("前面的段落尚未生成完成，请先从更早的段落开始重拍")
-            if run.get("chain", True) and not old_segments[index - 1].get("asset"):
-                raise ValueError("前一段缺少衔接素材，请先从更早的段落开始重拍")
+            if run.get("chain", True):
+                jobs_map = {job["id"]: job for job in load_json(JOBS_PATH, [])}
+                if not _seg_chain_job(cfg, old_segments[index - 1], jobs_map):
+                    raise ValueError("前一段缺少衔接视频，请先从更早的段落开始重拍")
         total = round(sum(seconds if i == index else s["seconds"] for i, s in enumerate(segs)))
         if total > int(cfg["agent"]["max_seconds"]):
             raise ValueError("修改后的总时长超过短片最大时长")
@@ -811,7 +787,7 @@ def agent_retry(cfg, b):
                 run["planner"] = requested_planner
             note = "重试：重新规划并生成"
         else:
-            existing_assets = {item["id"] for item in library_index()}
+            jobs_map = {job["id"]: job for job in load_json(JOBS_PATH, [])}
             old_segs = run.get("segments") or []
             chain = bool(run.get("chain", True))
             start = 0
@@ -819,11 +795,9 @@ def agent_retry(cfg, b):
                 seg = old_segs[start] if start < len(old_segs) else None
                 if not isinstance(seg, dict) or seg.get("status") != "done":
                     break
-                if chain and seg.get("asset") not in existing_assets:
+                if chain and not _seg_chain_job(cfg, seg, jobs_map):
                     break
                 start += 1
-            if start >= len(plan_segs) and not any(s.get("clip") for s in old_segs[:start]):
-                start = len(plan_segs) - 1
             run["segments"] = old_segs[:start] + [{"status": "waiting"} for _ in plan_segs[start:]]
             if start == len(plan_segs):
                 note = "重试：所有片段已生成，重新拼接成片"
@@ -837,7 +811,7 @@ def agent_retry(cfg, b):
     return run
 
 
-def agent_delete(cfg, run_id, *, delete_folder=False):
+def agent_delete(cfg, run_id):
     with AGENT_LOCK:
         runs = agent_runs()
         run = next((r for r in runs if r["id"] == run_id), None)
@@ -864,9 +838,6 @@ def agent_delete(cfg, run_id, *, delete_folder=False):
                     cancel_job(cfg, seg["job"])
                 except Exception:
                     pass
-        if delete_folder and run.get("folder"):
-            with AGENT_IMPORT_LOCK:
-                folder_action({"action": "delete", "id": run["folder"], "delete_assets": True}, cfg=cfg)
     return {"ok": True}
 
 

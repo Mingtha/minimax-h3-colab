@@ -10,7 +10,7 @@ async function init() {
   bindLibrary(library);
   bindComposer({ startAgent, loadJobs });
   bindJobs();
-  bindAgent({ refreshLibrary: () => loadLibrary(library) });
+  bindAgent();
   bindSettings();
   bindDriveSync();
   $("#topTabs").addEventListener("click", e => {
