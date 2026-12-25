@@ -1,6 +1,6 @@
 import { $, state, api, pollDriveSync, toast, esc, assetById, fmtEta, MENTION_RE, TASK_NAME, shortModelName, syncSegs, savePrefs } from "./state.js";
 
-import { setTop, renderTray, renderSlots, renderHighlight, markStale, signature, doGenerate } from "./composer.js";
+import { setTop, renderTray, renderSlots, renderHighlight, markStale, signature, doGenerate, cancelRewritePreview } from "./composer.js";
 
 import { renderLibrary } from "./library.js";
 
@@ -218,6 +218,7 @@ function schedulePoll(active) {
 }
 
 function reuseJob(job) {
+  cancelRewritePreview();
   if (job.mode === "image") { state.imageSize = job.image_size || state.imageSize; setTop("image"); }
   else { state.videoMode = job.mode || "ref"; setTop("video"); }
   $("#prompt").value = job.prompt;
@@ -242,6 +243,7 @@ function reuseJob(job) {
   renderTray(); renderSlots(); renderLibrary();
   const finalPrompt = job.final_prompt || "";
   $("#rewriteText").value = finalPrompt;
+  $("#rewriteMeta").textContent = "";
   $("#rewriteBox").hidden = !finalPrompt.trim();
   state.rewriteSig = finalPrompt.trim() ? signature() : null;
   markStale();
@@ -251,6 +253,7 @@ function reuseJob(job) {
 // 🖼 → 🎬: the picture becomes the first frame of an I2VA clip. The rewriter sees the picture, so the
 // picture's own description is enough to start from; the current video settings (seconds, intensity) apply.
 async function imageToVideo(job) {
+  cancelRewritePreview();
   toast("把这张图放进素材库，当首帧…");
   const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
   if (!assetById(item.id)) state.library.unshift(item);

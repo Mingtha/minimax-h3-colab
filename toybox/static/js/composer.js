@@ -270,25 +270,47 @@ function rewriteTimer(on) {
   rewriteTimer.t = setInterval(tick, 500);
 }
 
+let rewriteSeq = 0;
+let rewritingPreview = false;
+
+export function cancelRewritePreview() {
+  rewriteSeq += 1;
+  if (!rewritingPreview) return;
+  rewritingPreview = false;
+  rewriteTimer(false);
+  setBusy(false);
+  $("#btnRewrite").textContent = "改写预览";
+}
+
 async function doRewrite() {
   const body = validate();
   const sig = signature();
+  const seq = ++rewriteSeq;
+  rewritingPreview = true;
   setBusy(true, "改写中…");
   $("#btnRewrite").textContent = "改写中…";
   rewriteTimer(true);
   try {
     const r = await api("api/rewrite", body);
+    if (seq !== rewriteSeq) return null;
     $("#rewriteText").value = r.prompt;
     $("#rewriteMeta").textContent = `· ${TASK_NAME[r.task] || r.task} · ${r.seconds_used} 秒`;
     $("#rewriteBox").hidden = false;
+    $("#rewriteBox").open = true;
     state.rewriteSig = sig;
     if (state.config) state.config.rewrite_seconds = r.seconds_used;
     markStale();
     return r.prompt;
+  } catch (e) {
+    if (seq !== rewriteSeq) return null;
+    throw e;
   } finally {
-    rewriteTimer(false);
-    setBusy(false);
-    $("#btnRewrite").textContent = "改写预览";
+    if (seq === rewriteSeq) {
+      rewritingPreview = false;
+      rewriteTimer(false);
+      setBusy(false);
+      $("#btnRewrite").textContent = "改写预览";
+    }
   }
 }
 
