@@ -121,7 +121,7 @@
 | 文件 | 来源 | 大小 |
 |---|---|---|
 | `qwen3vl_32b_minimax_h3_nvfp4_awq` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | 14.6 GB |
-| `minimax_h3_video_vae_int8_convrot` | Comfy-Org/MiniMax-H3 | 2.6 GB |
+| `minimax_h3_video_vae_fp16` | Comfy-Org/MiniMax-H3 | 4.9 GB |
 | `minimax_h3_audio_vae_fp32` | Comfy-Org/MiniMax-H3 | 0.6 GB |
 
 ## 踩过的坑（笔记本里已处理）

@@ -76,10 +76,12 @@ def estimate(job, st, stats):
     """Returns (stage, percent 0-100, eta seconds or None)."""
     lin, att = scales(job)
     n_low, n_high = sampler_steps(job)
+    transition = stats["transition"] if n_low > 0 else 0.0
+    high_cut = n_low + 1 if n_low > 0 else 0
     pre = stats["pre"] * lin
     low_step, high_step = stats["low_step"] * att, stats["high_step"] * att
     post = stats["post"] * lin + (12 if job.get("extend") else 0)
-    full = pre + n_low * low_step + stats["transition"] + n_high * high_step + post
+    full = pre + n_low * low_step + transition + n_high * high_step + post
     now = time.time()
     if not st or not st.get("started"):
         return "queued", 0, full
@@ -91,13 +93,13 @@ def estimate(job, st, stats):
             remain = max(2.0, post - (now - (st["node_since"] or now)))
             stage = "decode"
         else:
-            remain = max(3.0, pre - elapsed) + n_low * low_step + stats["transition"] + n_high * high_step + post
+            remain = max(3.0, pre - elapsed) + n_low * low_step + transition + n_high * high_step + post
             stage = "prepare"
     else:
         v = steps[-1][1]
         durs = [steps[i][0] - steps[i - 1][0] for i in range(1, len(steps))]
         low_durs = [d for (t, s), d in zip(steps[1:], durs) if s <= n_low]
-        high_durs = [d for (t, s), d in zip(steps[1:], durs) if s > n_low + 1]
+        high_durs = [d for (t, s), d in zip(steps[1:], durs) if s > high_cut]
         if low_durs:
             low_step = sorted(low_durs)[len(low_durs) // 2]
             high_step = low_step * stats["high_step"] / stats["low_step"]
@@ -107,7 +109,7 @@ def estimate(job, st, stats):
         if node == N_SAMPLER and v < n_low + n_high:
             stage = "low" if v < n_low else "high"
             if v < n_low:
-                remain = max(0.0, (n_low - v) * low_step - since) + stats["transition"] + n_high * high_step + post
+                remain = max(0.0, (n_low - v) * low_step - since) + transition + n_high * high_step + post
             else:
                 remain = max(0.0, (n_low + n_high - v) * high_step - since) + post
         else:
@@ -124,10 +126,11 @@ def learn(job, st):
         return
     lin, att = scales(job)
     n_low, n_high = sampler_steps(job)
+    high_cut = n_low + 1 if n_low > 0 else 0
     first_step = steps[0][0]
     durs = [(steps[i][1], steps[i][0] - steps[i - 1][0]) for i in range(1, len(steps))]
     low = [d for s, d in durs if s <= n_low]
-    high = [d for s, d in durs if s > n_low + 1]
+    high = [d for s, d in durs if s > high_cut]
     end = st.get("finished") or time.time()
     sample = {"pre": max(0.0, first_step - st["started"]) / lin, "post": max(0.0, end - steps[-1][0]) / lin}
     if low:
@@ -299,11 +302,13 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
             node[slot] = [f"ks{i}", 0]
         wf[N_COND] = {"class_type": "MiniMaxH3ImageToVideo", "inputs": node}
 
+    fast = bool(req.get("fast", True))
     wf[N_SECONDS]["inputs"]["value"] = float(req["seconds"])
-    total, low = resolve_steps(cfg, wf[N_UNET]["inputs"]["unet_name"], req.get("fast", True), req.get("steps"))
+    total, low = resolve_steps(cfg, wf[N_UNET]["inputs"]["unet_name"], fast, req.get("steps"))
     wf[N_SCHED]["inputs"]["steps"], wf[N_SAMPLER]["inputs"]["transition_step"] = total, low
     seed = req.get("seed")
-    wf[N_SAMPLER]["inputs"]["seed"] = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
+    seed_val = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
+    wf[N_SAMPLER]["inputs"]["seed"] = seed_val
 
     images, audio = [N_DECODE, 0], [N_ADECODE, 0]
     if src_job:  # pin the source tail into the head of the clip, then cut the pinned frames off again
@@ -323,12 +328,30 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
             "match_tail": True, "level_first_frame": True}}
         images, audio = ["mt", 0], ["mt", 1]
 
+    if not fast:
+        # Full-quality mode: native full-resolution SamplerCustom (no low-res SelfLift upscaling).
+        s_in = wf[N_SAMPLER]["inputs"]
+        wf[N_SAMPLER] = {
+            "class_type": "SamplerCustom",
+            "inputs": {
+                "model": s_in["model"],
+                "add_noise": True,
+                "noise_seed": seed_val,
+                "cfg": s_in["cfg"],
+                "positive": s_in["positive"],
+                "negative": s_in["negative"],
+                "sampler": s_in["sampler"],
+                "sigmas": s_in["sigmas"],
+                "latent_image": s_in["latent_image"],
+            },
+        }
+
     wf["cv"] = {"class_type": "CreateVideo", "inputs": {"images": images, "audio": audio, "fps": float(FPS)}}
     wf["sv"] = {"class_type": "SaveVideo", "inputs": {"video": ["cv", 0], "filename_prefix": _output_prefix("h3t"),
                                                       "format": "mp4", "format.codec": "h264"}}
 
     apply_workflow_modifiers(wf, cfg, unet_name, task, req)
-    return wf, wf[N_SAMPLER]["inputs"]["seed"]
+    return wf, seed_val
 
 
 def _output_prefix(kind):
@@ -380,7 +403,7 @@ def apply_workflow_modifiers(wf, cfg, unet_name, task, req):
     _apply_lora_modifiers(wf, cfg, unet_name, task, req)
     _apply_tst(wf, cfg)
     _apply_sparse_attention(wf, cfg, req)
-    if N_SAMPLER in wf:
+    if N_SAMPLER in wf and wf[N_SAMPLER]["class_type"] == "SelfLiftH3Sampler":
         wf[N_SAMPLER]["inputs"]["upscaler_unload"] = not bool(cfg.get("keep_upscaler_loaded", False))
 
 

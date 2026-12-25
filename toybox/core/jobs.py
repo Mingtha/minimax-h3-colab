@@ -106,7 +106,7 @@ def _build_video(cfg, req, job, final_text, chosen, src, tail):
                 tail=cfg["extend"]["tail_seconds"])
     wf, seed = build_generate(cfg, final_text, chosen, job["task"], req, size, {"tail_name": tail} if src else None)
     return wf, {"seed": seed, "unet": wf[N_UNET]["inputs"]["unet_name"], "steps": wf[N_SCHED]["inputs"]["steps"],
-                "transition_step": wf[N_SAMPLER]["inputs"]["transition_step"]}
+                "transition_step": wf[N_SAMPLER]["inputs"].get("transition_step", 0)}
 
 
 def generate(cfg, req):

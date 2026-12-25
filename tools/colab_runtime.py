@@ -859,7 +859,7 @@ def _base_assets(model_preset: str) -> tuple[list, Path, dict]:
     assets = [(info["repo"], info["file"], selected, info["size_gb"])]
     assets += [(common_repo, name, model_dir / name, size) for name, size in [
         ("text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", 14.62),
-        ("vae/minimax_h3_video_vae_int8_convrot.safetensors", 2.63),
+        ("vae/minimax_h3_video_vae_fp16.safetensors", 4.85),
         ("vae/minimax_h3_audio_vae_fp32.safetensors", 0.57),
     ]]
     return assets, selected, info
