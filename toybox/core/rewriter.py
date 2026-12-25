@@ -2,6 +2,8 @@
 import base64
 import io
 import json
+import logging
+import math
 import random
 import re
 import time
@@ -24,7 +26,10 @@ SYSTEM_REF = (
     "Infer reference roles from the user's prompt and supplied media. "
     "Preserve intent and explicit constraints while adding relevant visual and sound details. "
     "Follow the guide below and return only its six sections in order, "
-    "with plain-text headers on separate lines and no Markdown fences.\n\n"
+    "with each header ending in a colon on its own line (subject_definitions:, summary:, "
+    "retention_analysis:, detailed_description:, overall_soundscape:, non_diegetic_music:) and no Markdown fences. "
+    "Every supplied <Picture N> MUST be explicitly referenced in subject_definitions: (e.g. '<Subject 1> is ... from <Picture 1>, ...'). "
+    "Always write shot cut timestamps strictly as MM:SS.mmm (e.g. 'At 00:04.000,'), never 'At 04.000' or 'At 06:00.000'.\n\n"
 )
 SYSTEM_BASE = (
     "You enhance prompts for video and audio generation ({task}). "
@@ -94,6 +99,62 @@ def alignment_line(task, duration, last_shot=1):
 
 BASE_SECTIONS = ("integrated_multimodal_description", "overall_soundscape", "non_diegetic_music")
 REF_SECTIONS = ("subject_definitions", "summary", "retention_analysis", "detailed_description") + BASE_SECTIONS[1:]
+
+_REFUSAL_RE = re.compile(
+    r"(?:^|\b)(?:"
+    r"i (?:cannot|can't|am unable to|must decline to) (?:fulfill|comply|generate|create|write|rewrite|assist|provide)|"
+    r"(?:violates?|under|against) (?:my |our )?(?:safety|content) (?:policies|policy|guidelines)|"
+    r"restricted from generating|strictly prohibited|"
+    r"cannot generate sexually explicit|"
+    r"无法满足该请求|违反安全政策|无法生成此类"
+    r")",
+    re.IGNORECASE,
+)
+_REF_HEADER_RE = re.compile(r"^(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)\s*:?\s*$", re.MULTILINE)
+_BAD_TS_NOMIN_RE = re.compile(r"\bAt\s+(\d{1,2})\.(\d{3})\b")
+_BAD_TS_MINSEC_RE = re.compile(r"\bAt\s+(\d{2}):00\.(\d{3})\b")
+
+
+def is_refusal(text):
+    """Detect safety refusals returned by remote LLM providers so they never get sent to ComfyUI."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    has_structure = bool(re.search(r"(?:detailed_description|integrated_multimodal_description)\s*:?", cleaned))
+    if not has_structure and _REFUSAL_RE.search(cleaned):
+        return True
+    if len(cleaned) < 500 and not has_structure and re.search(r"\b(?:sorry|apologize|cannot|can't|policy|policies|explicit)\b", cleaned, re.IGNORECASE):
+        return True
+    return False
+
+
+def normalize_ref(text, duration, expected_pics=0):
+    """Normalize Ref2VA headers and timestamps, and verify reference tags are preserved.
+
+    Returns (normalized_text, issue_reason_or_None).
+    """
+    cleaned = re.sub(r"^```\w*\n|\n```$", "", (text or "").strip())
+    if is_refusal(cleaned):
+        return cleaned, "改写模型触发安全拒答"
+    if not re.search(r"^\s*detailed_description\s*:?", cleaned, re.MULTILINE):
+        return cleaned, "改写结果缺少 detailed_description 结构"
+    # Ensure all six Ref2VA section headers end with a colon.
+    cleaned = _REF_HEADER_RE.sub(r"\1:", cleaned)
+    # Fix missing minutes ("At 04.000" -> "At 00:04.000").
+    cleaned = _BAD_TS_NOMIN_RE.sub(lambda m: f"At 00:{int(m.group(1)):02d}.{m.group(2)}", cleaned)
+    # Fix seconds accidentally written in the minutes slot ("At 06:00.000" on a 13s clip -> "At 00:06.000").
+    if duration < 60:
+        max_sec = max(1, int(math.ceil(duration)))
+        def _fix_minsec(m):
+            val = int(m.group(1))
+            return f"At 00:{val:02d}.{m.group(2)}" if 1 <= val <= max_sec else m.group(0)
+        cleaned = _BAD_TS_MINSEC_RE.sub(_fix_minsec, cleaned)
+    if expected_pics > 0:
+        missing = [i for i in range(1, expected_pics + 1) if f"<Picture {i}>" not in cleaned]
+        if missing:
+            tags = "、".join(f"<Picture {i}>" for i in missing)
+            return cleaned, f"改写结果丢失了参考图绑定（{tags}）"
+    return cleaned, None
 
 
 def normalize_base(text, task, duration):
@@ -336,7 +397,9 @@ def rewrite(cfg, req, cancel_check=None, on_queue_state=None):
     system, parts = rewrite_message(cfg, tagged, chosen, task, duration, req.get("skill"), src)
     rw = cfg["rewriter"]
     provider = rw.get("provider", "local")
+    expected_pics = len(chosen["image"]) if task == "Ref2VA" else 0
     t0 = time.time()
+    fallback_from = None
     if provider == "gemini":
         text = rewrite_gemini(rw["gemini"], rw, system, parts)
     elif provider == "openai":
@@ -345,6 +408,28 @@ def rewrite(cfg, req, cancel_check=None, on_queue_state=None):
         text = rewrite_local(cfg, system, parts, uuid.uuid4().hex[:8],
                              cancel_check=cancel_check, on_queue_state=on_queue_state)
     text = re.sub(r"^```\w*\n|\n```$", "", text.strip())
+    issue = None
+    if task == "Ref2VA":
+        text, issue = normalize_ref(text, duration, expected_pics=expected_pics)
+    elif is_refusal(text):
+        issue = "改写模型触发安全拒答"
+    if issue and provider != "local":
+        logging.warning("Remote rewriter (%s) returned invalid output (%s); falling back to local 9B rewriter.",
+                        provider, issue)
+        fallback_from = provider
+        provider = "local"
+        text = rewrite_local(cfg, system, parts, uuid.uuid4().hex[:8],
+                             cancel_check=cancel_check, on_queue_state=on_queue_state)
+        text = re.sub(r"^```\w*\n|\n```$", "", text.strip())
+        if task == "Ref2VA":
+            text, local_issue = normalize_ref(text, duration, expected_pics=0)
+            if local_issue:
+                raise RuntimeError(f"本地 9B 改写结果无效：{local_issue}")
+        elif is_refusal(text):
+            raise RuntimeError("本地 9B 改写结果无效")
+    elif issue:
+        if is_refusal(text) or not re.search(r"^\s*detailed_description\s*:?", text, re.MULTILINE):
+            raise RuntimeError(f"提示词改写结果无效：{issue}")
     if task != "Ref2VA":
         text = normalize_base(text, task, duration)
     used = round(time.time() - t0, 1)
@@ -352,7 +437,10 @@ def rewrite(cfg, req, cancel_check=None, on_queue_state=None):
         stats = load_json(STATS_PATH, DEFAULT_STATS)
         stats["rewrite"] = round(stats["rewrite"] * 0.6 + used * 0.4, 1)
         save_json(STATS_PATH, stats)
-    return {"prompt": text, "seconds_used": used, "task": task, "provider": provider}
+    out = {"prompt": text, "seconds_used": used, "task": task, "provider": provider}
+    if fallback_from:
+        out["fallback_from"] = fallback_from
+    return out
 
 
 def test_rewriter(cfg, body):

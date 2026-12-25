@@ -54,6 +54,7 @@ VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
 
 DEFAULT_CONFIG = {
+    "config_version": 2,
     "unet": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
     "comfy_url": "http://127.0.0.1:8188",
     "comfy_input_dir": "",
@@ -78,18 +79,21 @@ DEFAULT_CONFIG = {
         "gemini": {"api_key": "", "model": "gemini-3.8-flash"},
         "openai": {"base_url": "", "api_key": "", "model": ""},
     },
-    # Sulphur-3 TurboFusion is an 8-step distilled model (fast = sparse attention, normal = full attention)
-    "steps": {"normal": [8, 4], "fast": [8, 4]},
+    # Sulphur-3 TurboFusion is an 8-step distilled model:
+    # fast = 4 low + 4 high + Sol-Attn (~53s, sharp); normal = 2 low + 6 high + full attention (~85s, sharpest).
+    "steps": {"normal": [8, 2], "fast": [8, 4]},
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     "sparse_attention": "fast",
-    "tst": True,
+    "tst": False,
     "keep_upscaler_loaded": False,
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
+    # Node 53 (pika_h3_flex_ref2va) is disabled by default because Sulphur-3 TurboFusion already
+    # merges Singularity V2 (ref2va) + Realism 1.5; stacking 53 causes haze/softness.
     "loras": {
-        "drama": ["53"],
+        "drama": [],
         "action": ["342", "344", "343"],
-        "disabled": ["400"],
+        "disabled": ["53", "400"],
     },
     "intensity_multipliers": {"low": 0.6, "mid": 1.0, "high": 1.3},
     # extension (H3 Motion Context): frames of the source tail pinned into the new clip
@@ -506,28 +510,41 @@ def _normalize_config(cfg):
     for key, (allowed, default) in _CONFIG_ENUMS.items():
         if cfg.get(key) not in allowed:
             cfg[key] = default
-    cfg["tst"] = bool(cfg.get("tst", True))
+    raw_version = cfg.get("config_version")
+    try:
+        version = 0 if isinstance(raw_version, bool) or raw_version is None else int(raw_version)
+    except (TypeError, ValueError):
+        version = 0
     loras = cfg.get("loras")
     if isinstance(loras, dict):
-        had_legacy_turbo = any("404" in (loras.get(g) or []) for g in ("drama", "action", "disabled"))
         for g in ("drama", "action", "disabled"):
             if isinstance(loras.get(g), list):
                 loras[g] = [nid for nid in loras[g] if nid != "404"]
-        if had_legacy_turbo:
-            if isinstance(loras.get("drama"), list) and "400" in loras["drama"]:
-                loras["drama"].remove("400")
-                loras.setdefault("disabled", [])
-                if "400" not in loras["disabled"]:
-                    loras["disabled"].append("400")
-            steps = cfg.get("steps")
-            if isinstance(steps, dict) and steps.get("normal") == [12, 6]:
-                steps["normal"] = [8, 4]
+    if version < 2:
+        if isinstance(loras, dict):
+            drama = loras.setdefault("drama", [])
+            disabled = loras.setdefault("disabled", [])
+            for nid in ("53", "400"):
+                if isinstance(drama, list) and nid in drama:
+                    drama.remove(nid)
+                    if isinstance(disabled, list) and nid not in disabled:
+                        disabled.append(nid)
+        cfg["tst"] = False
+        steps = cfg.get("steps")
+        if isinstance(steps, dict) and steps.get("normal") in ([12, 6], [8, 4]):
+            steps["normal"] = [8, 2]
+        cfg["config_version"] = 2
+    else:
+        cfg["tst"] = bool(cfg.get("tst", False))
+        cfg["config_version"] = version
 
 
 def load_config():
     with _CONFIG_LOCK:
         saved = load_json(CONFIG_PATH, {})
         cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
+        if isinstance(saved, dict) and saved and "config_version" not in saved:
+            cfg["config_version"] = 0
         _normalize_config(cfg)
         secrets = load_json(SECRETS_PATH, {})
         for a, b in API_KEYS:
@@ -567,6 +584,7 @@ def save_config(new):
             else:
                 secrets.pop(b, None)
         stored = deep_merge(load_json(CONFIG_PATH, {}), new)
+        stored["config_version"] = DEFAULT_CONFIG["config_version"]
         _normalize_config(stored)
         for a, b in API_KEYS:  # ensure API keys stay in secrets.json only
             stored.get(a, {}).get(b, {}).pop("api_key", None)

@@ -176,7 +176,7 @@
         <label>主模型（视频）<select id="cfgUnet"></select></label>
         <label>P-H3 生图底模<select id="cfgPh3Unet"><option value="">跟随视频主模型</option></select></label>
         <label>动态画质（稀疏注意力）<select id="cfgSparse"><option value="fast">仅快速模式启用（推荐，普通模式全注意力更清晰）</option><option value="off">始终关闭（最高画质，速度较慢）</option><option value="on">始终启用（最快速度）</option></select></label>
-        <label class="switch"><input id="cfgTst" type="checkbox" checked><span></span> 🧲 H3 时序稳定（TST，抑制重影与闪烁，约 +1–2% 耗时）</label>
+        <label class="switch"><input id="cfgTst" type="checkbox"><span></span> 🧲 H3 时序稳定（TST，默认关；画面闪烁时再开启，约 +15% 耗时）</label>
         <label>短片最大时长（秒）<input id="cfgAgentMax" type="number" min="30" max="180" step="1"></label>
         <div id="cfgModelSteps" class="hint"></div>
         <button type="button" id="refreshModels" class="pill small">↻ 刷新模型列表</button>

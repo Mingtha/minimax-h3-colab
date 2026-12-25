@@ -359,7 +359,7 @@ def _apply_lora_modifiers(wf, cfg, unet_name, task, req):
 
 
 def _apply_tst(wf, cfg):
-    if not cfg.get("tst", True) or N_ATTN_BACKEND not in wf:
+    if not cfg.get("tst", False) or N_ATTN_BACKEND not in wf:
         return
     # Wire SelfLiftH3TST right before BlockSparseAttention so sparse attention wraps it on dense steps
     # and never gets overwritten by TST's attention override.
@@ -560,7 +560,10 @@ def config_details(cfg, *, skills):
     wf = load_json(TEMPLATE_PATH, {})
     unet = cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
     info = describe_unet(unet)
-    scope = {N_REF2VA_LORA: "仅参考模式生效", "400": "默认停用，拍强人体/成人镜头时再按需开启"}
+    scope = {
+        N_REF2VA_LORA: "默认停用（Sulphur-3 已融合 Ref2VA，叠加会导致起雾发糊；仅原生模型按需开启）",
+        "400": "默认停用，拍强人体/成人镜头时再按需开启",
+    }
     loras = [
         {"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"],
          "scope_note": scope.get(k, "")}

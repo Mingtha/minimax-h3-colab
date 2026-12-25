@@ -67,8 +67,9 @@ export function updateFastHint() {
   if (!state.config) return;
   const fast = $("#fastMode").checked;
   const { config, effective_steps } = state.config;
+  const [total, low] = effective_steps[fast ? "fast" : "normal"];
   const sparse = config.sparse_attention === "on" || (config.sparse_attention === "fast" && fast);
-  $("#fastHint").textContent = `${effective_steps[fast ? "fast" : "normal"][0]} 步 · SelfLift${sparse ? " + 稀疏" : " + 全注意力"}`;
+  $("#fastHint").textContent = `${total} 步 (${low}+${total - low}) · ${sparse ? "稀疏加速" : "全注意力"}`;
 }
 
 function renderModelSettings() {
@@ -120,7 +121,7 @@ function openSettings(provider) {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
-  $("#cfgTst").checked = c.tst !== false;
+  $("#cfgTst").checked = Boolean(c.tst);
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
   $("#cfgMtp").value = rw.mtp;
