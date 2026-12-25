@@ -76,7 +76,6 @@ def toybox_notebook() -> list[dict]:
         f"主模型 = {DEFAULT_MODEL}  #@param {MODEL_CHOICES}\n"
         'HF_TOKEN = ""  #@param {type:"string", placeholder:"可选，填一次自动记到云盘（__CLEAR__ 清除）"}\n'
         '保存到云盘 = True  #@param {type:"boolean"}\n'
-        '云盘记密钥 = True  #@param {type:"boolean"}\n'
         '云盘缓存模型 = False  #@param {type:"boolean"}\n'
         '清理旧主模型 = False  #@param {type:"boolean"}\n\n'
         + BOOTSTRAP_PULL
@@ -84,7 +83,6 @@ def toybox_notebook() -> list[dict]:
     model_preset=主模型,
     hf_token=HF_TOKEN,
     save_to_drive=保存到云盘,
-    save_api_keys=云盘记密钥,
     use_drive_cache=云盘缓存模型,
     clean_other_models=清理旧主模型,
 )

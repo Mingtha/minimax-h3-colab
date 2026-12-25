@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.23-4"
+NOTEBOOK_VERSION = "v2026.12.23-5"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
@@ -882,14 +882,13 @@ def deploy_toybox(
     model_preset: str,
     hf_token: str = "",
     save_to_drive: bool = True,
-    save_api_keys: bool = True,
     use_drive_cache: bool = False,
     clean_other_models: bool = False,
     **_ignored,
 ) -> None:
     _require_gpu()
     data_dir, drive_ok = _resolve_data_dir(save_to_drive)
-    token_store = (data_dir / "secrets.json") if (drive_ok and save_api_keys) else None
+    token_store = (data_dir / "secrets.json") if drive_ok else None
 
     repos = [
         ("https://github.com/Comfy-Org/ComfyUI.git", COMFY_DIR),
@@ -901,7 +900,7 @@ def deploy_toybox(
     _install_env(
         repos,
         lambda: [COMFY_DIR / "requirements.txt", *(d / "requirements.txt" for _, d in repos[1:4] if (d / "requirements.txt").is_file())],
-        update=True, reuse_env=True, hf_token=hf_token, token_store=token_store, allow_drive_read=save_api_keys,
+        update=True, reuse_env=True, hf_token=hf_token, token_store=token_store, allow_drive_read=save_to_drive,
     )
 
     assets, selected, info = _toy_assets(model_preset)
@@ -974,7 +973,7 @@ def deploy_toybox(
         staged.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
         staged.replace(cfg_path)
 
-    secrets = data_dir / "secrets.json" if save_api_keys else Path("/content/h3toybox_secrets.json")
+    secrets = data_dir / "secrets.json"
     env = dict(os.environ, H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data_dir), H3TOYBOX_SECRETS=str(secrets))
     gpu = hw["gpu_name"].upper()
     if re.search(r"\bL4\b", gpu):
