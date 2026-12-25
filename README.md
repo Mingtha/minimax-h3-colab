@@ -94,6 +94,8 @@
 
 安装：把 `skills/h3-colab-digital-human` 整个文件夹放进 AI 的 skills 目录。官方提示词指南不随本 repo 散布，skill 会引导 AI 从 MiniMax 官方 repo 下载（见 `references/H3_NOTICE.md`）。
 
+另外提供 [`skills/h3-toybox-sulphur3-prompt/`](skills/h3-toybox-sulphur3-prompt/SKILL.md)，专门面向当前 Sulphur-3 + H3 Toybox 配置生成视频、短片与 P-H3 生图提示词，并附带完整参数建议（直接将该文件夹放进你的 AI skills 目录即可使用）。
+
 ## H3 Toybox：网页前端版
 
 `H3_Toybox.ipynb` 运行 **① 一键部署并启动**即可打开 H3 Toybox 网页（说明见 [`toybox/README.md`](toybox/README.md)）。代理报 404 时用 **②-a** 重新打开窗口，需要备用链接时用 **②-b**。
