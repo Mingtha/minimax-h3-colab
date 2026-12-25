@@ -313,7 +313,7 @@
       "lora_name": "H3_Combat_V2.safetensors",
       "strength_model": 0.6500000000000001,
       "model": [
-        "404",
+        "400",
         0
       ]
     },
@@ -497,22 +497,6 @@
       "title": "H3 Semantic Bridge / 模型与设置 (T8 EXP)",
       "cnr_id": "minimax-h3-audio-t8",
       "ver": "2ccd8eb0a4160eef12f00e30b5aefda42d8be577"
-    }
-  },
-  "404": {
-    "inputs": {
-      "lora_name": "minimax_h3_turbo_v4_step600_ema_DasiwaREF2VAHybridV1_0_curveproj1025_compat_v001.safetensors",
-      "strength_model": 1,
-      "model": [
-        "400",
-        0
-      ]
-    },
-    "class_type": "LoraLoaderModelOnly",
-    "_meta": {
-      "title": "LoraLoaderModelOnly",
-      "cnr_id": "comfy-core",
-      "ver": "0.40.0"
     }
   }
 }

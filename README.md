@@ -99,10 +99,10 @@
 `H3_Toybox.ipynb` 运行 **① 一键部署并启动**即可打开 H3 Toybox 网页（说明见 [`toybox/README.md`](toybox/README.md)）。代理报 404 时用 **②-a** 重新打开窗口，需要备用链接时用 **②-b**。
 
 - ① 并行拉取六个仓库，并与其他笔记本共用并发下载、Drive 缓存、磁盘核算和旧主模型清理。
-- 在 ① 选择扩散模型。除扩散模型、文本编码器和两个 VAE 外，还会下载 LoRA、语义桥、潜空间放大器与 9B 提示词改写模型，来源见 [dseditor/minimax-h3-studio-assets](https://huggingface.co/dseditor/minimax-h3-studio-assets)。取消勾选 `INCLUDE_REWRITER` 可省 7 GB。
-- 节点组：T8 audio（语义桥）、SelfLift（两段采样）、H3 Motion Context（延伸视频）。
+- 在 ① 选择 Sulphur-3 扩散模型。除扩散模型、文本编码器和两个 VAE 外，会自动下载 LoRA、语义桥、潜空间放大器、9B 本地提示词改写与 P-H3 生图模型。
+- 节点组：T8 audio（语义桥）、SelfLift（两段采样 + H3 TST 时序稳定）、H3 Motion Context（延伸视频）。
 - 官方提示词指南不随本 repo 散布，① 会从 MiniMax 官方 repo 下载到 `toybox/guides/`。
-- ① 根据启动时的主模型自动匹配视频步数：TurboFusion 与 PRISM 为快速 8 步、标准 12 步，Sulphur-3 官方 W4A8 与 Raw INT8 为快速 20 步、标准 24 步。
+- ① 根据启动时的主模型自动匹配视频步数：Sulphur-3 TurboFusion 统一为官方推荐的 8 步（快速模式启用稀疏加速，普通模式全注意力），Sulphur-3 官方 W4A8 与 Raw INT8 为快速 20 步、标准 24 步。
 - Toybox 网页已内置 HTTP Range 分段流式播放（拖动进度条流畅）、排队/运行中任务真取消、顶栏主模型显示、成品一键下载、`Ctrl+Enter` 提交与窄屏响应式布局。
 - 本地版在 Windows 用 ComfyUI 内嵌 Python 直接跑 `toybox/server.py`；`config.json` 指定 ComfyUI 网址与 input 文件夹。
 
@@ -115,9 +115,8 @@
 | Sulphur-3 融合加速版（默认推荐） | [Tri-PRISM TurboFusion INT8](https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion) | 约 19.6 GiB | 内置 8 步 TurboFusion 加速，数字人默认 6 步 |
 | Sulphur-3 官方轻量版 | [W4A8](https://huggingface.co/SulphurAI/Sulphur-3/blob/main/quantized/s3_w4a8.safetensors) | 约 10.7 GiB | 含 RL 的量化版，无内置加速，数字人建议 20 步 |
 | Sulphur-3 官方标准版 | [Raw INT8](https://huggingface.co/SulphurAI/Sulphur-3/blob/main/quantized/s3_raw_int8.safetensors) | 约 19.5 GiB | 无 RL 的量化版，无内置加速，数字人建议 20 步 |
-| 原版 PRISM | [Singularity x 10Eros-Max INT8](https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM) | 约 19.0 GiB | 内置加速，数字人建议 6 步 |
 
-四个扩散模型共用以下文件。各模型的许可协议见来源页面。
+三个 Sulphur-3 扩散模型共用以下文件。各模型的许可协议见来源页面。
 
 | 文件 | 来源 | 大小 |
 |---|---|---|

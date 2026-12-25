@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.23-5"
+NOTEBOOK_VERSION = "v2026.12.23-6"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
@@ -56,13 +56,6 @@ MODEL_PRESETS = {
         "size_gb": 19.5,
         "accelerated": False,
         "steps": 20,
-    },
-    "原版 PRISM (INT8)": {
-        "repo": "OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM",
-        "file": "Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors",
-        "size_gb": 19.0,
-        "accelerated": True,
-        "steps": 6,
     },
 }
 
@@ -878,10 +871,6 @@ def _toy_assets(model_preset: str):
     mirror = "dseditor/minimax-h3-studio-assets"
     assets.append(("Comfy-Org/MiniMax-H3", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
                    model_dir / "loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1.83))
-    filename = selected.name.lower()
-    if "prism" in filename and "turbo" not in filename:
-        name = "loras/minimax_h3_turbo_v4_step600_ema_DasiwaREF2VAHybridV1_0_curveproj1025_compat_v001.safetensors"
-        assets.append((mirror, name, model_dir / name, 0.75))
     assets += [(mirror, name, model_dir / name, size) for name, size in [
         ("loras/MysticXXX_MMH3-V2.safetensors", 0.17),
         ("loras/H3_Combat_V2.safetensors", 0.15),
@@ -973,9 +962,9 @@ def deploy_toybox(
     active = next((n for n in preferred if n in installed), None)
     if active is None:
         raise RuntimeError("未找到扩散模型，请重跑 ①")
-    accelerated = accel_map.get(active, any(w in active.lower() for w in ("turbo", "prism")))
+    accelerated = accel_map.get(active, "turbo" in active.lower())
     step_key = "steps" if accelerated else "steps_unaccelerated"
-    defaults = {"fast": [8, 4], "normal": [12, 6]} if accelerated else {"fast": [20, 10], "normal": [24, 12]}
+    defaults = {"fast": [8, 4], "normal": [8, 4]} if accelerated else {"fast": [20, 10], "normal": [24, 12]}
     step_settings = {**defaults, **(cfg.get(step_key) or {})}
     fast, normal = step_settings["fast"][0], step_settings["normal"][0]
 

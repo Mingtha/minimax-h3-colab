@@ -78,17 +78,18 @@ DEFAULT_CONFIG = {
         "gemini": {"api_key": "", "model": "gemini-3.8-flash"},
         "openai": {"base_url": "", "api_key": "", "model": ""},
     },
-    # 快速模式 (default on): fewer SelfLift steps, half at low resolution and half at high
-    "steps": {"normal": [12, 6], "fast": [8, 4]},
+    # Sulphur-3 TurboFusion is an 8-step distilled model (fast = sparse attention, normal = full attention)
+    "steps": {"normal": [8, 4], "fast": [8, 4]},
     "steps_unaccelerated": {"normal": [24, 12], "fast": [20, 10]},
     "sparse_attention": "fast",
+    "tst": True,
     "keep_upscaler_loaded": False,
     # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
     # when motion intensity is on, with strength = template strength * multiplier.
     "loras": {
-        "drama": ["53", "400", "404"],
+        "drama": ["53"],
         "action": ["342", "344", "343"],
-        "disabled": [],
+        "disabled": ["400"],
     },
     "intensity_multipliers": {"low": 0.6, "mid": 1.0, "high": 1.3},
     # extension (H3 Motion Context): frames of the source tail pinned into the new clip
@@ -505,6 +506,22 @@ def _normalize_config(cfg):
     for key, (allowed, default) in _CONFIG_ENUMS.items():
         if cfg.get(key) not in allowed:
             cfg[key] = default
+    cfg["tst"] = bool(cfg.get("tst", True))
+    loras = cfg.get("loras")
+    if isinstance(loras, dict):
+        had_legacy_turbo = any("404" in (loras.get(g) or []) for g in ("drama", "action", "disabled"))
+        for g in ("drama", "action", "disabled"):
+            if isinstance(loras.get(g), list):
+                loras[g] = [nid for nid in loras[g] if nid != "404"]
+        if had_legacy_turbo:
+            if isinstance(loras.get("drama"), list) and "400" in loras["drama"]:
+                loras["drama"].remove("400")
+                loras.setdefault("disabled", [])
+                if "400" not in loras["disabled"]:
+                    loras["disabled"].append("400")
+            steps = cfg.get("steps")
+            if isinstance(steps, dict) and steps.get("normal") == [12, 6]:
+                steps["normal"] = [8, 4]
 
 
 def load_config():

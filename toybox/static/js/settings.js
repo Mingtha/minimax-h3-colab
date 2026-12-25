@@ -72,20 +72,13 @@ export function updateFastHint() {
 }
 
 function renderModelSettings() {
-  const { config, effective_steps, lora_nodes } = state.config;
+  const { config, effective_steps } = state.config;
   const name = $("#cfgUnet").value;
   const info = name === config.unet ? state.config.unet_info : state.unetInfo.get(name) || state.config.unet_info;
   if (!info) return;
   const steps = name === config.unet ? effective_steps : config[info.accelerated ? "steps" : "steps_unaccelerated"];
   $("#cfgModelSteps").textContent =
     `${info.label} · 快速 ${steps.fast[0]} 步 · 普通 ${steps.normal[0]} 步`;
-  const turbo = $('[data-lora="404"]');
-  if (turbo) {
-    turbo.disabled = !info.needs_turbo_lora;
-    const badge = $(".lora-skip", turbo.closest(".lora-row"));
-    badge.hidden = !turbo.disabled;
-    badge.textContent = lora_nodes.find(l => l.id === "404").auto_skip || "当前模型自动跳过";
-  }
 }
 
 let settingsSequence = 0;
@@ -127,6 +120,7 @@ function openSettings(provider) {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
+  $("#cfgTst").checked = c.tst !== false;
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
   $("#cfgMtp").value = rw.mtp;
@@ -148,7 +142,6 @@ function openSettings(provider) {
     return `<div class="lora-row"><div class="lora-details">
       <div class="lname" title="${esc(l.name)}">${esc(l.name)} <span class="hint">×${(+l.strength).toFixed(2)}</span></div>
       ${l.scope_note ? `<span class="hint">${esc(l.scope_note)}</span>` : ""}
-      ${l.id === "404" ? `<span class="badge warn lora-skip" hidden></span>` : ""}
     </div><select data-lora="${l.id}" aria-label="${esc(l.name)}">
       <option value="drama">文戏（常驻）</option><option value="action" ${group === "action" ? "selected" : ""}>动作</option>
       <option value="disabled" ${group === "disabled" ? "selected" : ""}>停用</option>
@@ -186,6 +179,7 @@ async function saveSettings() {
   c.unet = $("#cfgUnet").value || c.unet;
   c.image.ph3.unet = $("#cfgPh3Unet").value;
   c.sparse_attention = $("#cfgSparse").value;
+  c.tst = $("#cfgTst").checked;
   c.agent.max_seconds = $("#cfgAgentMax").value;
   const provider = $("[name=provider]:checked")?.value || "local";
   Object.assign(c.rewriter, {

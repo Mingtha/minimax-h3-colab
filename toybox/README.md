@@ -57,7 +57,7 @@ SelfLift 采样器会把 `minimax_keyframes` 缩到低分辨率阶段，所以�
 
 ## ⚡ 快速模式（默认开）
 
-SelfLift 默认将步数平分给低分辨率与高分辨率采样，并按当前主模型是否内置加速自动匹配步数：TurboFusion 和 PRISM 默认为快速 8 步、标准 12 步（`steps`），Sulphur-3 官方 W4A8 和 Raw INT8 默认为快速 20 步、标准 24 步（`steps_unaccelerated`）。
+SelfLift 默认将步数平分给低分辨率与高分辨率采样，并按当前 Sulphur-3 主模型是否内置加速自动匹配步数：TurboFusion 统一采用官方推荐的 8 步（快速模式启用 Sol-Attn 稀疏加速，普通模式全注意力）；Sulphur-3 官方 W4A8 和 Raw INT8 为快速 20 步、标准 24 步（`steps_unaccelerated`）。同时默认启用 `SelfLiftH3TST`（H3 时序稳定，`tau=0.2`），可在设置中开关。
 
 ## 📁 素材库文件夹
 

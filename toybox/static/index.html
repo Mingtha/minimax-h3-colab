@@ -28,7 +28,7 @@
     <div class="panel-head">
       <h2><span class="dot pink"></span>素材库</h2>
       <div class="head-btns">
-        <button id="btnNewFolder" class="pill small mint" title="创建文件夹，把素材拖进去整理">📁 新文件夹</button>
+        <button id="btnNewFolder" class="pill small mint" title="新建文件夹，把素材拖进去整理">📁 新建</button>
         <label class="btn pill small yellow">＋ 上传<input id="fileInput" type="file" multiple accept="image/*,video/*,audio/*" hidden></label>
       </div>
     </div>
@@ -104,7 +104,7 @@
       <div class="opt" data-only="video agent">
         <label>分辨率</label>
         <div class="seg" id="resSeg">
-          <button data-v="480P">480P</button><button data-v="720P" class="active">720P</button><button data-v="1080P">1080P</button>
+          <button data-v="480P">480P</button><button data-v="720P" class="active" title="Sulphur-3 最佳画质甜点">720P</button><button data-v="1080P" title="耗时高且长镜头易重影，日常推荐 720P">1080P</button>
         </div>
       </div>
       <div class="opt" data-only="video">
@@ -176,10 +176,11 @@
         <label>主模型（视频）<select id="cfgUnet"></select></label>
         <label>P-H3 生图底模<select id="cfgPh3Unet"><option value="">跟随视频主模型</option></select></label>
         <label>动态画质（稀疏注意力）<select id="cfgSparse"><option value="fast">仅快速模式启用（推荐，普通模式全注意力更清晰）</option><option value="off">始终关闭（最高画质，速度较慢）</option><option value="on">始终启用（最快速度）</option></select></label>
+        <label class="switch"><input id="cfgTst" type="checkbox" checked><span></span> 🧲 H3 时序稳定（TST，抑制重影与闪烁，约 +1–2% 耗时）</label>
         <label>短片最大时长（秒）<input id="cfgAgentMax" type="number" min="30" max="180" step="1"></label>
         <div id="cfgModelSteps" class="hint"></div>
         <button type="button" id="refreshModels" class="pill small">↻ 刷新模型列表</button>
-        <div class="hint">自动读取 ComfyUI 已下载的扩散模型（支持 Sulphur-3、PRISM 等）；切换后新任务立即生效。</div>
+        <div class="hint">自动读取 ComfyUI 已下载的 Sulphur-3 扩散模型；切换后新任务立即生效。</div>
       </fieldset>
       <fieldset>
         <legend>✨ 提示词改写</legend>

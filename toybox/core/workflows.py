@@ -21,8 +21,9 @@ N_COND, N_SCHED, N_BRIDGE = "265", "261", "402"
 N_VAE, N_AVAE, N_CLIP, N_LEN, N_SECONDS = "36", "37", "38", "250", "259"
 N_DECODE, N_ADECODE = "253", "254"
 N_REF2VA_LORA = "53"
-N_TURBO_LORA = "404"
+N_ATTN_BACKEND = "331"
 N_SPARSE_ATTN = "332"
+TST_TAU = 0.2
 PREVIEW_ONLY = ("401", "329", "364", "51", "252")  # ChunkFeedForward + preview override + VHS + sample inputs
 N_IMG_ENC, N_IMG_SAVE = "ienc", "isave"  # node ids of the 🖼 图片 graph
 
@@ -39,19 +40,13 @@ ASPECTS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:3": (4, 3), "3:4"
 def describe_unet(name):
     filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     baked_turbo = "turbo" in filename
-    external_turbo = "prism" in filename and not baked_turbo
-    accelerated = baked_turbo or external_turbo
-    kind = "baked_turbo" if baked_turbo else "external_turbo" if external_turbo else "native"
-    label = {"baked_turbo": "内置 Turbo 加速", "external_turbo": "外挂 Turbo 加速", "native": "原生模型（无加速）"}[kind]
-    return {"accelerated": accelerated, "needs_turbo_lora": external_turbo, "kind": kind, "label": label}
+    kind = "baked_turbo" if baked_turbo else "native"
+    label = {"baked_turbo": "内置 Turbo 加速（推荐 8 步）", "native": "Sulphur-3 原生模型"}[kind]
+    return {"accelerated": baked_turbo, "kind": kind, "label": label}
 
 
 def is_accelerated_unet(name):
     return describe_unet(name)["accelerated"]
-
-
-def needs_turbo_lora(name):
-    return describe_unet(name)["needs_turbo_lora"]
 
 
 def resolve_steps(cfg, unet_name, fast, custom_steps=None):
@@ -341,8 +336,6 @@ def _output_prefix(kind):
 
 
 def _apply_lora_modifiers(wf, cfg, unet_name, task, req):
-    if not needs_turbo_lora(unet_name) and N_TURBO_LORA in wf:
-        bypass(wf, N_TURBO_LORA)
     if task != "Ref2VA" and N_REF2VA_LORA in wf:
         bypass(wf, N_REF2VA_LORA)
     loras = cfg.get("loras", {})
@@ -360,6 +353,20 @@ def _apply_lora_modifiers(wf, cfg, unet_name, task, req):
             node["inputs"]["strength_model"] = round(node["inputs"]["strength_model"] * mult, 4)
 
 
+def _apply_tst(wf, cfg):
+    if not cfg.get("tst", True) or N_ATTN_BACKEND not in wf:
+        return
+    # Wire SelfLiftH3TST right before BlockSparseAttention so sparse attention wraps it on dense steps
+    # and never gets overwritten by TST's attention override.
+    for other in wf.values():
+        if other.get("inputs", {}).get("model") == [N_ATTN_BACKEND, 0]:
+            other["inputs"]["model"] = ["tst", 0]
+    wf["tst"] = {
+        "class_type": "SelfLiftH3TST",
+        "inputs": {"model": [N_ATTN_BACKEND, 0], "tau": TST_TAU, "log_diagnostics": False},
+    }
+
+
 def _apply_sparse_attention(wf, cfg, req):
     if N_SPARSE_ATTN not in wf:
         return
@@ -371,6 +378,7 @@ def _apply_sparse_attention(wf, cfg, req):
 
 def apply_workflow_modifiers(wf, cfg, unet_name, task, req):
     _apply_lora_modifiers(wf, cfg, unet_name, task, req)
+    _apply_tst(wf, cfg)
     _apply_sparse_attention(wf, cfg, req)
     if N_SAMPLER in wf:
         wf[N_SAMPLER]["inputs"]["upscaler_unload"] = not bool(cfg.get("keep_upscaler_loaded", False))
@@ -547,10 +555,9 @@ def config_details(cfg, *, skills):
     wf = load_json(TEMPLATE_PATH, {})
     unet = cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
     info = describe_unet(unet)
-    scope = {N_REF2VA_LORA: "仅参考模式生效", N_TURBO_LORA: "仅非 Turbo 的 PRISM 模型生效"}
+    scope = {N_REF2VA_LORA: "仅参考模式生效", "400": "默认停用，拍强人体/成人镜头时再按需开启"}
     loras = [
         {"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"],
-         "auto_skip": "当前模型自动跳过" if k == N_TURBO_LORA and not info["needs_turbo_lora"] else "",
          "scope_note": scope.get(k, "")}
         for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"
     ]
