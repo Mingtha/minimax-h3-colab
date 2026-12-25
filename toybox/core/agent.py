@@ -6,17 +6,24 @@ import queue
 import re
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from .jobs import cancel_job, generate, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
+from .comfy import list_rewriter_models
+from .jobs import cancel_job, generate, get_jobs_snapshot, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
 from .media import add_output_to_library, asset, folder_action, library_index, media_path
 from .rewriter import rewrite, rewrite_gemini, rewrite_local, rewrite_openai
 from .store import AGENT_PATH, JOBS_PATH, load_json, save_json
+from .workflows import ASPECTS
 
 VALID_PLANNERS = ("gemini", "openai", "local")
+
+
+class _AgentStopped(Exception):
+    pass
 
 
 AGENT_CPS = 4.0  # spoken characters per second a segment can carry
@@ -69,6 +76,78 @@ def recover_stale_runs():
 
 def agent_runs():
     return load_json(AGENT_PATH, [])
+
+
+def _segment_preview_url(seg, job, lib_map):
+    if job:
+        vid = job.get("video")
+        if isinstance(vid, dict) and vid.get("filename"):
+            q = urllib.parse.urlencode({
+                "filename": vid["filename"],
+                "subfolder": vid.get("subfolder") or "",
+                "type": vid.get("type") or "output",
+            })
+            return f"api/view?{q}"
+        if job.get("full_video"):
+            return f"outputs/{urllib.parse.quote(job['full_video'])}"
+    if seg.get("video"):
+        return f"outputs/{urllib.parse.quote(seg['video'])}"
+    item = lib_map.get(seg.get("asset"))
+    if item and item.get("file"):
+        return f"library/{urllib.parse.quote(item['file'])}"
+    return None
+
+
+def agent_runs_snapshot(cfg):
+    runs = agent_runs()
+    if not runs:
+        return runs
+    jobs_map = {j["id"]: j for j in get_jobs_snapshot(cfg)}
+    lib_map = {i["id"]: i for i in library_index()}
+    for run in runs:
+        for seg in run.get("segments") or []:
+            if not isinstance(seg, dict):
+                continue
+            job = jobs_map.get(seg.get("job"))
+            if seg.get("status") == "generating" and job and job.get("progress"):
+                seg["progress"] = job["progress"]
+            if seg.get("status") == "done":
+                url = _segment_preview_url(seg, job, lib_map)
+                if url:
+                    seg["preview_url"] = url
+    return runs
+
+
+def _resolve_auto_aspect(images):
+    if not images:
+        return "9:16"
+    try:
+        first = asset(images[0])
+        w, h = float(first.get("width") or 0), float(first.get("height") or 0)
+        if w > 0 and h > 0:
+            ratio = w / h
+            return min(ASPECTS.keys(), key=lambda k: abs((ASPECTS[k][0] / ASPECTS[k][1]) - ratio))
+    except Exception:
+        pass
+    return "9:16"
+
+
+def _effective_rewrite_cfg(cfg, run, run_id):
+    rw_cfg = copy.deepcopy(cfg)
+    if rw_cfg["rewriter"].get("provider", "local") != "local":
+        return rw_cfg
+    planner = run.get("planner")
+    if planner not in ("gemini", "openai"):
+        return rw_cfg
+    try:
+        models = list_rewriter_models(rw_cfg)
+    except Exception:
+        return rw_cfg
+    if rw_cfg["rewriter"].get("model") in models:
+        return rw_cfg
+    rw_cfg["rewriter"]["provider"] = planner
+    agent_log(run_id, f"未检测到本地 9B 改写模型，自动改用 {planner} 改写段落提示词")
+    return rw_cfg
 
 
 def agent_update(run_id, **fields):
@@ -201,7 +280,7 @@ def agent_plan(cfg, run, revise=None):
     rounds = 1
     if errors:  # one correction round with the exact problems, like T8's correction_messages
         if run["id"] in AGENT_CANCEL:
-            raise RuntimeError("已停止")
+            raise _AgentStopped()
         agent_log(run["id"], "契约检查没过，送回修正：" + "；".join(errors))
         fix = parts + [("text", "你上一版的输出：\n" + raw[:6000] + "\n\n有这些问题，只修正它们，输出完整 JSON：\n- "
                         + "\n- ".join(errors))]
@@ -245,7 +324,11 @@ def segment_prompt(plan, k):
 def wait_job(cfg, job_id, run_id):
     while True:
         if run_id in AGENT_CANCEL:
-            raise RuntimeError("已停止")
+            try:
+                cancel_job(cfg, job_id)
+            except Exception:
+                pass
+            raise _AgentStopped()
         seq = job_state_seq()
         job = next((j for j in refresh_jobs(cfg) if j["id"] == job_id), None)
         if job is None:
@@ -253,23 +336,29 @@ def wait_job(cfg, job_id, run_id):
         if job["status"] == "error":
             raise RuntimeError(job.get("error") or "生成失败")
         if job["status"] == "cancelled":
+            if run_id in AGENT_CANCEL:
+                raise _AgentStopped()
             raise RuntimeError("生成任务已取消")
         if job["status"] == "done":
             return job
         wait_jobs_change(seq, timeout=2.0)
 
 
-def agent_worker(cfg, run_id, start=0, revise=None):
+def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
     try:
         run = next((r for r in agent_runs() if r["id"] == run_id), None)
-        if run is None or run_id in AGENT_CANCEL:
+        if run is None:
             return
+        if run_id in AGENT_CANCEL:
+            raise _AgentStopped()
         cfg = copy.deepcopy(cfg)
         cfg["agent"]["provider"] = run.get("planner") or cfg["agent"]["provider"]
         if revise is not None or not run.get("plan"):
             if agent_update(run_id, status="planning") is None:
                 return
             plan, meta = agent_plan(cfg, run, revise)
+            if run_id in AGENT_CANCEL:
+                raise _AgentStopped()
             if revise is not None:  # first segment whose contract changed; everything after it re-chains
                 old = run.get("plan") or {}
                 same_bible = old.get("bible") == plan.get("bible")
@@ -278,20 +367,25 @@ def agent_worker(cfg, run_id, start=0, revise=None):
                     olds = old.get("segments") or []
                     while start < min(len(olds), len(plan["segments"])) and olds[start] == plan["segments"][start]:
                         start += 1
-                agent_log(run_id, f"修改：{revise} → 从第 {start + 1} 段开始重做")
+                agent_log(run_id, f"修改：{revise} → " + ("已更新剧本" if plan_only else f"从第 {start + 1} 段开始重做"))
             segs = (run.get("segments") or [])[:start] + [{"status": "waiting"} for _ in plan["segments"][start:]]
-            run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status="generating", final=None)
+            next_status = "planned" if plan_only else "generating"
+            run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status=next_status, final=None)
             if run is None:
                 return
             agent_log(run_id, f"规划完成（{meta['seconds']} 秒，{meta['rounds']} 轮）" +
                       (f"；仍有提醒：{'；'.join(meta['errors'])}" if meta["errors"] else ""))
+            if plan_only:
+                agent_log(run_id, "剧本已就绪，审阅或编辑后点「🎬 确认开拍」")
+                return
         elif agent_update(run_id, status="generating") is None:
             return
         plan = run["plan"]
+        rw_cfg = _effective_rewrite_cfg(cfg, run, run_id)
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
         for k in range(start, len(plan["segments"])):
             if run_id in AGENT_CANCEL:
-                raise RuntimeError("已停止")
+                raise _AgentStopped()
             cur_run = next((r for r in agent_runs() if r["id"] == run_id), None)
             if cur_run is None:
                 return
@@ -306,8 +400,10 @@ def agent_worker(cfg, run_id, start=0, revise=None):
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
             if agent_update(run_id, segments=segs) is None:
                 return
-            req["final_prompt"] = rewrite(cfg, req)["prompt"]
-            if run_id in AGENT_CANCEL or next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+            req["final_prompt"] = rewrite(rw_cfg, req, cancel_check=lambda: run_id in AGENT_CANCEL)["prompt"]
+            if run_id in AGENT_CANCEL:
+                raise _AgentStopped()
+            if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
                 return
             job = generate(cfg, req)
             segs[k].update(status="generating", job=job["id"])
@@ -329,8 +425,26 @@ def agent_worker(cfg, run_id, start=0, revise=None):
         final_job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == last.get("job")), {})
         agent_update(run_id, status="done", final={"full_video": final_job.get("full_video"), "video": final_job.get("video")})
         agent_log(run_id, "完成 🎬")
+    except _AgentStopped:
+        with AGENT_LOCK:
+            runs = agent_runs()
+            for r in runs:
+                if r["id"] == run_id:
+                    for s in r.get("segments") or []:
+                        if isinstance(s, dict) and s.get("status") in ("rewriting", "generating"):
+                            s["status"] = "waiting"
+                            s.pop("job", None)
+                    r["status"] = "stopped"
+                    r.pop("error", None)
+                    r.setdefault("log", []).append([round(time.time()), "已停止，已中断当前渲染（可点「↻ 继续生成」续拍）"])
+                    save_json(AGENT_PATH, runs)
+                    break
     except Exception as e:
-        agent_update(run_id, status="error", error=f"{type(e).__name__}: {e}")
+        if run_id in AGENT_CANCEL:
+            agent_update(run_id, status="stopped")
+            agent_log(run_id, "已停止")
+        else:
+            agent_update(run_id, status="error", error=f"{type(e).__name__}: {e}")
     finally:
         AGENT_CANCEL.discard(run_id)
 
@@ -341,22 +455,22 @@ def agent_runs_get(run_id):
 
 def _agent_dispatcher():
     while True:
-        cfg, run_id, start, revise = AGENT_QUEUE.get()
+        cfg, run_id, start, revise, plan_only = AGENT_QUEUE.get()
         try:
-            agent_worker(cfg, run_id, start=start, revise=revise)
+            agent_worker(cfg, run_id, start=start, revise=revise, plan_only=plan_only)
         except Exception:
             logging.exception("Agent task %s failed", run_id)
         finally:
             AGENT_QUEUE.task_done()
 
 
-def enqueue_agent_task(cfg, run_id, start=0, revise=None):
+def enqueue_agent_task(cfg, run_id, start=0, revise=None, plan_only=False):
     global _AGENT_DISPATCHER
     with AGENT_DISPATCHER_LOCK:
         if _AGENT_DISPATCHER is None or not _AGENT_DISPATCHER.is_alive():
             _AGENT_DISPATCHER = threading.Thread(target=_agent_dispatcher, daemon=True)
             _AGENT_DISPATCHER.start()
-    AGENT_QUEUE.put((cfg, run_id, start, revise))
+    AGENT_QUEUE.put((cfg, run_id, start, revise, plan_only))
 
 
 def agent_start(cfg, b):
@@ -366,10 +480,14 @@ def agent_start(cfg, b):
     total = int(b.get("total", 30))
     if not 8 <= total <= int(cfg["agent"]["max_seconds"]):
         raise ValueError(f"短片长度要在 8 到 {cfg['agent']['max_seconds']} 秒之间")
+    aspect = b.get("aspect", "auto")
+    if not aspect or aspect == "auto":
+        aspect = _resolve_auto_aspect(images)
+    plan_only = bool(b.get("plan_only", False))
     run_id = uuid.uuid4().hex[:10]
     folder = folder_action({"action": "create", "name": "🤖 " + b["instruction"][:12]})[-1]["id"]
     run = {"id": run_id, "created": time.time(), "status": "queued", "instruction": b["instruction"], "images": images,
-           "total": total, "aspect": b.get("aspect", "9:16") if b.get("aspect") != "auto" else "9:16",
+           "total": total, "aspect": aspect,
            "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"), "skill": b.get("skill", ""),
            "chain": bool(b.get("chain", True)), "fast": bool(b.get("fast", True)), "folder": folder,
            "planner": b.get("planner") if b.get("planner") in VALID_PLANNERS else cfg["agent"]["provider"], "log": []}
@@ -377,12 +495,37 @@ def agent_start(cfg, b):
         runs = agent_runs()
         runs.insert(0, run)
         save_json(AGENT_PATH, runs)
-    enqueue_agent_task(cfg, run_id)
+    enqueue_agent_task(cfg, run_id, plan_only=plan_only)
+    return run
+
+
+def agent_confirm(cfg, b):
+    """Start generating a run currently sitting in 'planned' (preview) state."""
+    run_id = b.get("id")
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r.get("id") == run_id), None)
+        if run is None:
+            raise ValueError("短片不存在")
+        if run.get("status") != "planned":
+            raise ValueError("只有待开拍的剧本可以确认开拍")
+        plan_segs = (run.get("plan") or {}).get("segments")
+        if not isinstance(plan_segs, list) or not plan_segs:
+            raise ValueError("剧本为空，无法开拍")
+        for aid in run.get("images") or []:
+            asset(aid)
+        run["segments"] = [{"status": "waiting"} for _ in plan_segs]
+        run.update(status="queued", final=None)
+        run.pop("error", None)
+        run.setdefault("log", []).append([round(time.time()), "已确认剧本，开始逐段生成 🎬"])
+        save_json(AGENT_PATH, runs)
+    enqueue_agent_task(cfg, run_id, start=0, plan_only=False)
     return run
 
 
 def agent_revise(cfg, b):
     run_id, message = b["id"], b["message"]
+    plan_only = False
     with AGENT_LOCK:
         runs = agent_runs()
         run = next((r for r in runs if r["id"] == run_id), None)
@@ -392,10 +535,11 @@ def agent_revise(cfg, b):
             raise ValueError("这部短片还在做，等它好了再改（或先停止）")
         if not run.get("plan"):
             raise ValueError("还没有规划可以改")
+        plan_only = run.get("status") == "planned"
         run.update(status="queued")
         run.pop("error", None)
         save_json(AGENT_PATH, runs)
-    enqueue_agent_task(cfg, run_id, revise=message)
+    enqueue_agent_task(cfg, run_id, revise=message, plan_only=plan_only)
     return run
 
 
@@ -415,6 +559,7 @@ def agent_edit_segment(cfg, b):
         raise ValueError("声音必须是文本")
     if not 4 <= seconds <= 15:
         raise ValueError("每段秒数要在 4 到 15 秒之间")
+    stay_planned = False
     with AGENT_LOCK:
         runs = agent_runs()
         run = next((r for r in runs if r.get("id") == run_id), None)
@@ -426,8 +571,9 @@ def agent_edit_segment(cfg, b):
         segs = plan.get("segments")
         if not isinstance(segs, list) or not 0 <= index < len(segs):
             raise ValueError("段落下标越界")
+        stay_planned = run.get("status") == "planned"
         old_segments = run.get("segments") or []
-        if index > 0:
+        if not stay_planned and index > 0:
             if len(old_segments) < index or any(s.get("status") != "done" for s in old_segments[:index]):
                 raise ValueError("前面的段落尚未生成完成，请先从更早的段落开始重拍")
             if run.get("chain", True) and not old_segments[index - 1].get("asset"):
@@ -439,17 +585,22 @@ def agent_edit_segment(cfg, b):
         if "sound" in b:
             segs[index]["sound"] = b["sound"].strip()
         run["total"] = total
-        run["segments"] = old_segments[:index] + [{"status": "waiting"} for _ in segs[index:]]
-        run.update(status="queued", final=None)
-        run.pop("error", None)
-        run.setdefault("log", []).append([round(time.time()), f"手动编辑第 {index + 1} 段，从该段起重新生成"])
+        if stay_planned:
+            run["segments"] = [{"status": "waiting"} for _ in segs]
+            run.setdefault("log", []).append([round(time.time()), f"已编辑第 {index + 1} 段剧本（尚未开拍）"])
+        else:
+            run["segments"] = old_segments[:index] + [{"status": "waiting"} for _ in segs[index:]]
+            run.update(status="queued", final=None)
+            run.pop("error", None)
+            run.setdefault("log", []).append([round(time.time()), f"手动编辑第 {index + 1} 段，从该段起重新生成"])
         save_json(AGENT_PATH, runs)
-    enqueue_agent_task(cfg, run_id, start=index)
+    if not stay_planned:
+        enqueue_agent_task(cfg, run_id, start=index)
     return run
 
 
 def agent_retry(cfg, b):
-    """Resume a failed/interrupted run from its first incomplete segment, or re-plan if no plan exists."""
+    """Resume a failed/stopped run from its first incomplete segment, or re-plan if no plan exists."""
     run_id = b.get("id")
     requested_planner = b.get("planner")
     with AGENT_LOCK:
@@ -459,8 +610,8 @@ def agent_retry(cfg, b):
             raise ValueError("短片不存在")
         if run.get("status") in ("queued", "planning", "generating"):
             raise ValueError("这部短片还在运行中")
-        if run.get("status") != "error":
-            raise ValueError("只有失败或中断的短片才能重试")
+        if run.get("status") not in ("error", "stopped"):
+            raise ValueError("只有失败或已停止的短片才能重试")
         for aid in run.get("images") or []:
             asset(aid)
         plan_segs = (run.get("plan") or {}).get("segments")

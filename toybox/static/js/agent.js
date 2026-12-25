@@ -1,16 +1,16 @@
-import { $, $$, state, api, pollDriveSync, toast, esc, assetById, savePrefs } from "./state.js";
+import { $, $$, state, api, fmtEta, pollDriveSync, toast, esc, assetById, savePrefs } from "./state.js";
 
 import { setBusy } from "./composer.js";
 
 import { jobVideos } from "./jobs.js";
 
-const RUN_STATUS = { queued: "排队中", planning: "规划中", generating: "生成中", done: "完成", error: "失败" };
+const RUN_STATUS = { queued: "排队中", planning: "规划中", planned: "待开拍", generating: "生成中", done: "完成", stopped: "已停止", error: "失败" };
 const SEG_STATUS = { waiting: "等待", rewriting: "改写提示词", generating: "生成中", done: "完成" };
 const PLANNER_LABEL = { gemini: "💎 Gemini", openai: "🔌 OpenAI 端点", local: "🧸 本地 9B" };
 const activeRun = r => ["queued", "planning", "generating"].includes(r.status);
 let renderedRuns = new Map();
 
-export async function startAgent() {
+export async function startAgent(planOnly = false) {
   if (state.busy) return;
   const prompt = $("#prompt").value.trim();
   if (!prompt) throw new Error("请写一句你想要的短片");
@@ -20,12 +20,12 @@ export async function startAgent() {
   try {
     await api("api/agent/start", {
       instruction: prompt, images, total: +$("#agentSeconds").value, aspect: state.aspect,
-      resolution: state.resolution, intensity: state.intensity, planner: $("#agentPlanner").value,
-      fast: $("#fastMode").checked,
+      resolution: state.resolution, intensity: state.intensity, skill: $("#skill").value,
+      planner: $("#agentPlanner").value, fast: $("#fastMode").checked, plan_only: planOnly,
     });
     pollDriveSync(true);
-    toast("短片已提交 🤖");
-    loadRuns();
+    toast(planOnly ? "正在生成剧本预览 📋" : "短片已提交 🤖");
+    loadRuns(true);
   } finally {
     setBusy(false);
   }
@@ -35,17 +35,25 @@ function runCard(r) {
   const plan = r.plan || {};
   const meta = r.plan_meta;
   const segs = (plan.segments || []).map((s, i) => {
-    const st = (r.segments || [])[i]?.status || "waiting";
+    const seg = (r.segments || [])[i] || {};
+    const st = seg.status || "waiting";
     const lines = (s.dialogue || []).filter(d => d.line).map(d => `<div class="line">${esc(d.who)}：「${esc(d.line)}」</div>`).join("");
-    return `<div class="aseg"><div><div class="sno">第 ${i + 1} 段</div><div>${s.seconds}s</div><span class="sst ${st}">${SEG_STATUS[st] || st}</span>${activeRun(r) ? "" : ` <button class="pill small" data-ract="edit-seg" data-seg="${i}">编辑</button>`}</div>
-      <div>${esc(s.action)}${lines}<div class="hint">结尾：${esc(s.end_state)}</div></div></div>`;
+    const prog = st === "generating" && seg.progress
+      ? `<div class="seg-prog"><div class="bar"><i style="width:${Math.min(100, Math.max(0, seg.progress.percent || 0))}%"></i></div><span class="hint">${seg.progress.percent || 0}% · ${esc(fmtEta(seg.progress.eta))}</span></div>`
+      : "";
+    const btns = [];
+    if (st === "done" && seg.preview_url) btns.push(`<button class="pill small mint" data-ract="preview-seg" data-url="${esc(seg.preview_url)}">▶ 预览</button>`);
+    if (!activeRun(r)) btns.push(`<button class="pill small" data-ract="edit-seg" data-seg="${i}">编辑</button>`);
+    return `<div class="aseg"><div><div class="sno">第 ${i + 1} 段</div><div>${s.seconds}s</div><span class="sst ${st}">${SEG_STATUS[st] || st}</span>${btns.length ? `<div class="seg-btns">${btns.join("")}</div>` : ""}</div>
+      <div>${esc(s.action)}${lines}<div class="hint">结尾：${esc(s.end_state)}</div>${prog}</div></div>`;
   }).join("");
   const fin = r.final && jobVideos(r.final)[0];
   const hasDoneSeg = (r.segments || []).some(s => s?.status === "done");
   return `<div class="run" data-id="${r.id}">
     <div class="run-head"><h3>${esc(plan.title || r.instruction.slice(0, 30))}</h3>
       <div class="run-actions">
-        ${r.status === "error" ? `<button class="pill small yellow" data-ract="retry">${hasDoneSeg ? "↻ 继续生成" : "↻ 重试"}</button>` : ""}
+        ${r.status === "planned" ? `<button class="pill small blue" data-ract="confirm">🎬 确认开拍</button>` : ""}
+        ${r.status === "error" || r.status === "stopped" ? `<button class="pill small yellow" data-ract="retry">${hasDoneSeg ? "↻ 继续生成" : "↻ 重试"}</button>` : ""}
         ${fin ? `<a class="pill small" href="${esc(fin.url)}" download="${esc(fin.name)}">⬇ 下载</a>` : ""}
         <button class="pill small" data-ract="del" title="删除此短片剧本记录">删除</button>
       </div></div>
@@ -101,14 +109,16 @@ export async function loadRuns(force = false) {
 
 function editSegment(id, index, card) {
   if ($(".seg-edit", $("#agentPanel"))) return;
-  const segment = renderedRuns.get(id)?.plan?.segments[index];
+  const runObj = renderedRuns.get(id);
+  const segment = runObj?.plan?.segments[index];
   if (!segment) return;
+  const planned = runObj?.status === "planned";
   const form = document.createElement("form");
   form.className = "aseg seg-edit";
   form.innerHTML = `<label>秒数 <input name="seconds" type="number" min="4" max="15" step="any" required value="${esc(segment.seconds)}"></label>
     <label>画面动作 <textarea name="action" required>${esc(segment.action)}</textarea></label>
     <label>结尾状态 <textarea name="end_state" required>${esc(segment.end_state)}</textarea></label>
-    <div><button class="pill small blue">保存并从此段重拍</button><button class="pill small" type="button">取消</button></div>`;
+    <div><button class="pill small blue">${planned ? "保存剧本" : "保存并从此段重拍"}</button><button class="pill small" type="button">取消</button></div>`;
   const save = $("button", form);
   const cancel = $("button[type=button]", form);
   card.replaceWith(form);
@@ -127,7 +137,7 @@ function editSegment(id, index, card) {
         action: fields.get("action"), end_state: fields.get("end_state") });
       form.replaceWith(card);
       pollDriveSync(true);
-      toast("已提交，从此段重拍");
+      toast(planned ? "已更新剧本，满意后点「🎬 确认开拍」" : "已提交，从此段重拍");
       loadRuns(true);
     } catch (err) {
       toast(err.message, true);
@@ -138,12 +148,37 @@ function editSegment(id, index, card) {
 }
 
 export function bindAgent() {
-  $("#btnAgent").addEventListener("click", () => startAgent().catch(e => toast(e.message, true)));
+  $("#btnAgent").addEventListener("click", () => startAgent(false).catch(e => toast(e.message, true)));
+  $("#btnAgentPlan")?.addEventListener("click", () => startAgent(true).catch(e => toast(e.message, true)));
   $("#agentSeconds").addEventListener("input", e => { $("#agentSecondsVal").textContent = e.target.value; savePrefs(); });
   $("#agentPanel").addEventListener("click", async e => {
     const run = e.target.closest(".run")?.dataset.id;
     const act = e.target.dataset.ract;
     if (!run || !act) return;
+    if (act === "preview-seg") {
+      const url = e.target.dataset.url;
+      if (!url) return;
+      const video = document.createElement("video");
+      video.controls = video.autoplay = true;
+      video.src = url;
+      $("#previewMedia").replaceChildren(video);
+      $("#previewDialog").showModal();
+      return;
+    }
+    if (act === "confirm") {
+      e.target.disabled = true;
+      try {
+        await api("api/agent/confirm", { id: run });
+        pollDriveSync(true);
+        toast("已确认剧本，开始逐段生成 🎬");
+        loadRuns(true);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        e.target.disabled = false;
+      }
+      return;
+    }
     if (act === "revise") {
       const input = e.target.closest(".run").querySelector(".revise input");
       if (!input.value.trim()) return toast("写一句想怎么改", true);
@@ -169,7 +204,7 @@ export function bindAgent() {
       editSegment(run, +e.target.dataset.seg, e.target.closest(".aseg"));
       return;
     }
-    if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("会在这一段做完后停下")).catch(err => toast(err.message, true));
+    if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("正在停止并中断当前渲染…")).catch(err => toast(err.message, true));
     if (act === "del") {
       const card = e.target.closest(".run");
       const panel = $("#agentPanel");

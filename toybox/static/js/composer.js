@@ -232,6 +232,8 @@ export function setBusy(busy, label) {
   $("#btnGenerate").disabled = busy;
   $("#btnRewrite").disabled = busy || $("#useRewrite").disabled;
   $("#btnAgent").disabled = busy;
+  const planBtn = $("#btnAgentPlan");
+  if (planBtn) planBtn.disabled = busy;
   $("#btnGenerate").textContent = busy ? label : state.mode === "image" ? "🖼 生成图片" : "🎬 生成视频";
 }
 

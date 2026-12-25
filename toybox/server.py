@@ -161,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/jobs":
                 return self.send_json(jobs.get_jobs_snapshot(cfg))
             if url.path == "/api/agent/runs":
-                return self.send_json(agent.agent_runs())
+                return self.send_json(agent.agent_runs_snapshot(cfg))
             if url.path == "/api/config":
                 return self.send_json(workflows.config_details(cfg, skills=rewriter.load_skills(cfg)))
             if url.path in ("/api/unets", "/api/models"):
@@ -227,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(jobs.generate_image(cfg, b) if b.get("mode") == "image" else jobs.generate(cfg, b))
             if url.path == "/api/agent/start":
                 return self.send_json(agent.agent_start(cfg, self.body_json()))
+            if url.path == "/api/agent/confirm":
+                return self.send_json(agent.agent_confirm(cfg, self.body_json()))
             if url.path == "/api/agent/revise":
                 return self.send_json(agent.agent_revise(cfg, self.body_json()))
             if url.path == "/api/agent/edit_segment":

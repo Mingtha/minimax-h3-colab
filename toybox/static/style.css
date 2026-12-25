@@ -333,6 +333,10 @@ fieldset select, fieldset input[type=number], fieldset input[type=text], fieldse
 .aseg .sno { font-weight: 900; }
 .aseg .sst { display: inline-block; font-size: 11px; font-weight: 800; border-radius: 999px; padding: 0 6px; background: #eee; margin-top: 4px; }
 .aseg .sst.done { background: var(--mint, #bdf5d6); } .aseg .sst.generating, .aseg .sst.rewriting { background: var(--yellow); }
+.seg-prog { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.seg-prog .bar { flex: 1; height: 8px; border: 2px solid var(--ink); border-radius: 999px; background: #f3f0e6; overflow: hidden; }
+.seg-prog .bar i { display: block; height: 100%; background: var(--blue); }
+.seg-btns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .aseg .line { color: #b0306b; font-weight: 800; }
 .aseg.seg-edit { grid-template-columns: 1fr; }
 .seg-edit label { display: grid; gap: 4px; font-weight: 800; }

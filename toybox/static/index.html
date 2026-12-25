@@ -117,7 +117,7 @@
           <button data-v="off" class="active">关（文戏）</button><button data-v="low">低</button><button data-v="mid">中</button><button data-v="high">高</button>
         </div>
       </div>
-      <div class="opt" data-only="video">
+      <div class="opt" data-only="video agent">
         <label>导演 Skill</label>
         <select id="skill"><option value="">不使用</option></select>
       </div>
@@ -132,8 +132,11 @@
     </div>
 
     <div class="rewrite-row" id="agentRow" hidden>
-      <span class="hint">一次规划整部短片 → 逐段生成并自动接起来；做好之后可以在下面用一句话修改</span>
-      <div class="actions"><button id="btnAgent" class="pill big blue">🤖 开始做短片</button></div>
+      <span class="hint">可先出剧本审阅微调再开拍，或直接一键规划并逐段生成衔接</span>
+      <div class="actions">
+        <button id="btnAgentPlan" class="pill">📋 先出剧本</button>
+        <button id="btnAgent" class="pill big blue">🤖 开始做短片</button>
+      </div>
     </div>
     <div id="agentPanel" class="agent-panel" hidden></div>
 
