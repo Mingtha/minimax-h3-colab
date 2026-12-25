@@ -6,7 +6,7 @@ description: 用一张人物照片＋一句中文需求，自动在用户已开�
 # H3 数字人：一张照片＋一句话 → 会说话的视频
 
 ## 用户要先做的事（AI 做不到，请提醒）
-1. 从 <https://github.com/Mingtha/minimax-h3-colab> 开启 `H3_Basic_ComfyUI.ipynb`（或 `H3_Digital_Human.ipynb`），运行时选 **L4**。
+1. 从 <https://github.com/Mingtha/minimax-h3-colab> 开启 `H3_Digital_Human.ipynb`，运行时选 **L4**。
 2. 依次执行 **①、②、③-b、④**，把 ③-b 输出来的 `https://….trycloudflare.com` 网址交给你。
    （③ 的 Colab 内置代理只有用户本人的浏览器打得开，AI 用不了，一定要用 ③-b。）
 3. 给你：**人物照的文件路径**、**一句中文需求**（说什么、什么语气、几秒；没给秒数就用 10 秒）。

@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.23-6"
+NOTEBOOK_VERSION = "v2026.12.26-1"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
@@ -345,6 +345,27 @@ def _start_comfy(comfy_dir: Path, extra_args: list[str], hw: dict):
             raise
         print(f"[警告] ComfyUI 加速启动失败，回退基础参数：{exc}")
     return start([]), list(base_labels)
+
+
+def _install_userdata_slash_fix() -> None:
+    fix = COMFY_DIR / "custom_nodes/colab_userdata_slash_fix"
+    fix.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO_DIR / "tools/userdata_slash_fix.py", fix / "__init__.py")
+
+
+def _ensure_manager_config() -> bool:
+    cfg = COMFY_DIR / "user/__manager/config.ini"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with cfg.open("x", encoding="utf-8") as handle:
+            handle.write("[default]\nsecurity_level = normal-\n")
+    except FileExistsError:
+        pass
+    try:
+        cli_args = (COMFY_DIR / "comfy/cli_args.py").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    return bool(re.search(r"""['"]--enable-manager['"]""", cli_args))
 
 
 def _ensure_uv() -> str | None:
@@ -909,11 +930,21 @@ def deploy_toybox(
         ("https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context", COMFY_DIR / "custom_nodes/ComfyUI-H3-Motion-Context", "v0.9.3"),
         ("https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8", Path("/content/t8-enhancer")),
     ]
+
+    def req_fn() -> list[Path]:
+        paths = [COMFY_DIR / "requirements.txt"]
+        paths.extend(repo[1] / "requirements.txt" for repo in repos[1:4]
+                     if (repo[1] / "requirements.txt").is_file())
+        manager = COMFY_DIR / "manager_requirements.txt"
+        if manager.is_file():
+            paths.append(manager)
+        return paths
+
     _install_env(
-        repos,
-        lambda: [COMFY_DIR / "requirements.txt", *(r[1] / "requirements.txt" for r in repos[1:4] if (r[1] / "requirements.txt").is_file())],
+        repos, req_fn,
         update=True, reuse_env=True, hf_token=hf_token, token_store=token_store, allow_drive_read=save_to_drive,
     )
+    _install_userdata_slash_fix()
 
     assets, selected, info = _toy_assets(model_preset)
     missing = _disk_check(assets, selected, clean_other_models)
@@ -932,7 +963,10 @@ def deploy_toybox(
         (data_dir / "output" / "H3Toybox").mkdir(parents=True, exist_ok=True)
 
     hw = _hw_profile()
-    _, accel_labels = _start_comfy(COMFY_DIR, ["--output-directory", str(output_root)], hw)
+    comfy_args = ["--output-directory", str(output_root), "--enable-cors-header", "--enable-compress-response-body"]
+    if _ensure_manager_config():
+        comfy_args.append("--enable-manager")
+    _, accel_labels = _start_comfy(COMFY_DIR, comfy_args, hw)
     large_vram = hw["vram_gib"] >= 64
     large_ram = hw["ram_gib"] >= 72
     if large_vram:
@@ -964,7 +998,7 @@ def deploy_toybox(
         raise RuntimeError("未找到扩散模型，请重跑 ①")
     accelerated = accel_map.get(active, "turbo" in active.lower())
     step_key = "steps" if accelerated else "steps_unaccelerated"
-    defaults = {"fast": [8, 4], "normal": [8, 4]} if accelerated else {"fast": [20, 10], "normal": [24, 12]}
+    defaults = {"fast": [8, 4], "normal": [8, 2]} if accelerated else {"fast": [20, 10], "normal": [24, 12]}
     step_settings = {**defaults, **(cfg.get(step_key) or {})}
     fast, normal = step_settings["fast"][0], step_settings["normal"][0]
 
@@ -1001,6 +1035,7 @@ def deploy_toybox(
     print(f"[启动完成] 版本 {NOTEBOOK_VERSION} | 主模型 {active} ({fast}/{normal} 步)")
     print(f"           P-H3 生图：已启用 | 改写模型：{rw_provider} | 数据目录：{data_dir}")
     print(f"           硬件加速：{' / '.join(accel_labels) or '标准模式'}")
+    print("           ComfyUI（8188）已就绪，运行 ②-b 打开。")
     from google.colab import output
     output.serve_kernel_port_as_window(8190, anchor_text="打开 H3 Toybox")
 
@@ -1030,10 +1065,7 @@ def setup_comfy(hf_token: str = "") -> None:
         return paths
 
     _install_env(repos, reqs, update=False, reuse_env=False, hf_token=hf_token)
-    fix = COMFY_DIR / "custom_nodes/colab_userdata_slash_fix"
-    fix.mkdir(parents=True, exist_ok=True)
-    fix_src = (REPO_DIR / "tools/userdata_slash_fix.py").read_text(encoding="utf-8")
-    (fix / "__init__.py").write_text(fix_src, encoding="utf-8")
+    _install_userdata_slash_fix()
 
 
 def _sync_digital_workflow() -> None:
@@ -1051,32 +1083,26 @@ def _sync_digital_workflow() -> None:
         Path("/content/H3_digital_human.json").write_text(text, encoding="utf-8")
 
 
-def launch_comfy(digital: bool = False) -> None:
+def launch_comfy() -> None:
     if not (COMFY_DIR / "main.py").is_file():
         raise RuntimeError("未找到 ComfyUI，请先运行 ①")
     _stop_proc("server")
-    cfg = COMFY_DIR / "user/__manager/config.ini"
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    if not cfg.exists():
-        cfg.write_text("[default]\nsecurity_level = normal-\n", encoding="utf-8")
-    if digital:
-        ui_wf = (REPO_DIR / "workflows/H3_digital_human.json").read_text(encoding="utf-8")
-        wf_dir = COMFY_DIR / "user/default/workflows"
-        wf_dir.mkdir(parents=True, exist_ok=True)
-        (wf_dir / "H3_digital_human.json").write_text(ui_wf, encoding="utf-8")
-        Path("/content/H3_digital_human.json").write_text(ui_wf, encoding="utf-8")
-        _sync_digital_workflow()
-    _, labels = _start_comfy(
-        COMFY_DIR,
-        ["--enable-cors-header", "--enable-manager", "--enable-compress-response-body"],
-        _hw_profile(),
-    )
+    ui_wf = (REPO_DIR / "workflows/H3_digital_human.json").read_text(encoding="utf-8")
+    wf_dir = COMFY_DIR / "user/default/workflows"
+    wf_dir.mkdir(parents=True, exist_ok=True)
+    (wf_dir / "H3_digital_human.json").write_text(ui_wf, encoding="utf-8")
+    Path("/content/H3_digital_human.json").write_text(ui_wf, encoding="utf-8")
+    _sync_digital_workflow()
+    comfy_args = ["--enable-cors-header", "--enable-compress-response-body"]
+    if _ensure_manager_config():
+        comfy_args.append("--enable-manager")
+    _, labels = _start_comfy(COMFY_DIR, comfy_args, _hw_profile())
     print(f"[ComfyUI 已启动] 端口 8188 | 加速：{' / '.join(labels) or '标准模式'}")
 
 
 def open_comfy(download_workflow: bool = False) -> None:
     if not _online("http://127.0.0.1:8188/system_stats"):
-        raise RuntimeError("ComfyUI 端口 8188 不可达，请先运行 ②")
+        raise RuntimeError("ComfyUI 端口 8188 不可达，请先运行启动步骤")
     from google.colab import output
     output.serve_kernel_port_as_window(8188, anchor_text="打开 ComfyUI")
     if download_workflow:
@@ -1089,7 +1115,6 @@ def download_comfy_models(
     *,
     use_drive_cache: bool = False,
     clean_other_models: bool = False,
-    digital: bool = False,
 ) -> None:
     assets, selected, info = _base_assets(model_preset)
     missing = _disk_check(assets, selected, clean_other_models)
@@ -1098,8 +1123,7 @@ def download_comfy_models(
         cache.mkdir(parents=True, exist_ok=True)
     _download_assets(assets, missing, cache)
     STATE.selected_unet, STATE.selected_steps = selected.name, info["steps"]
-    if digital:
-        _sync_digital_workflow()
+    _sync_digital_workflow()
 
 
 def start_tunnel(port: int, endpoint: str, service_name: str, start_step: str) -> None:
@@ -1117,10 +1141,11 @@ def start_tunnel(port: int, endpoint: str, service_name: str, start_step: str) -
             )
             binary.chmod(0o755)
             binary.replace(cloudflared)
-    _stop_proc("tunnel", timeout=10)
-    log = "/content/cloudflared.log"
+    proc_key = f"tunnel_{port}"
+    _stop_proc(proc_key, timeout=10)
+    log = f"/content/cloudflared_{port}.log"
     tun = _popen([str(cloudflared), "tunnel", "--no-autoupdate", "--url", target_url], log_path=log)
-    STATE.procs["tunnel"] = tun
+    STATE.procs[proc_key] = tun
     match = None
     for _ in range(60):
         if tun.poll() is not None:
@@ -1130,7 +1155,7 @@ def start_tunnel(port: int, endpoint: str, service_name: str, start_step: str) -
             break
         time.sleep(1)
     if not match:
-        _stop_proc("tunnel", timeout=5)
+        _stop_proc(proc_key, timeout=5)
         raise RuntimeError(f"Cloudflare 隧道未返回网址：\n{_tail(log, 1600)}")
     url = match.group(0)
     print(f"[备用隧道] {service_name}：{url}（无密码，请勿外传）")
@@ -1139,6 +1164,17 @@ def start_tunnel(port: int, endpoint: str, service_name: str, start_step: str) -
         display(HTML(f'<a href="{url}" target="_blank" rel="noopener noreferrer">打开 {service_name} ({url})</a>'))
     except Exception:
         pass
+
+
+def open_tunnel(service: str = "H3 Toybox (8190)") -> None:
+    services = {
+        "H3 Toybox (8190)": (8190, "/api/config", "H3 Toybox"),
+        "ComfyUI (8188)": (8188, "/system_stats", "ComfyUI"),
+    }
+    target = services.get(service)
+    if target is None:
+        raise ValueError(f"未知的隧道服务：{service!r}，请选择 {' 或 '.join(services)}")
+    start_tunnel(*target, "①")
 
 
 def diagnose(check_toybox: bool = True) -> None:

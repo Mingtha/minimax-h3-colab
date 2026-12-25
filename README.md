@@ -1,147 +1,91 @@
 # MiniMax H3 × ComfyUI on Google Colab
 
-在 Google Colab 上用 L4 GPU 跑 **MiniMax H3**（影音一起生成的视频模型），不用自己的显卡。
-只要有 **Google AI Pro** 订阅（附 Colab 计算单元）就能上手。
+在 Google Colab 上用 MiniMax H3 生成带声音的视频。H3 Toybox 提供网页创作界面和完整的 ComfyUI 后台，数字人笔记本则把照片、提示词和生成操作放在同一本笔记本里。
 
-| 笔记本 | 用途 | 开启 |
-|---|---|---|
-| **H3_Basic_ComfyUI** | 基础学习：装好 ComfyUI＋H3 模型组，**不带工作流**，自己拉节点 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mingtha/minimax-h3-colab/blob/main/H3_Basic_ComfyUI.ipynb) |
-| **H3_Digital_Human** | 数字人：一张人物照片＋一段提示词 → 会说话的视频；也可以交给桌面版 AI 用 skill 生成 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mingtha/minimax-h3-colab/blob/main/H3_Digital_Human.ipynb) |
-| **H3_Toybox** 🧸 | 可爱的网页前端：参考生成／首尾帧／纯文字／延伸视频＋提示词改写与剩余时间；🖼 **选用的图片页面**（P-H3-Image 挂在同一颗 H3 上：文生图、最多 8 张图编辑，多约 10 GB）；🤖 短片 Agent（Gemini）。只开网页，不用碰 ComfyUI 界面（约 50 GB 模型，加生图约 60 GB） | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mingtha/minimax-h3-colab/blob/main/H3_Toybox.ipynb) |
+| 笔记本 | 适合做什么 | 在 Colab 中打开 |
+| --- | --- | --- |
+| **H3_Toybox.ipynb（主力推荐）** | 一键部署 Toybox 和 ComfyUI。支持多模态参考生成、首尾帧、纯文字、视频延伸、短片 Agent 和 P-H3 生图改图。用 ②-b 或 ②-c 打开原生 ComfyUI。 | [![在 Colab 中打开](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mingtha/minimax-h3-colab/blob/main/H3_Toybox.ipynb) |
+| **H3_Digital_Human.ipynb（轻量数字人）** | 分步启动 ComfyUI 和数字人工作流。上传一张人物照片、填写提示词即可在笔记本中生成视频，也可用桌面 AI Skill 远程驱动。 | [![在 Colab 中打开](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mingtha/minimax-h3-colab/blob/main/H3_Digital_Human.ipynb) |
 
-> 一律从上面的按钮开启：笔记本改版只要更新这个 repo，按钮永远开到最新版，不必再传新的分享网址。
+## 使用前准备
 
----
+- 两本笔记本默认选 **G4 GPU**，也兼容 **A100 / L4**。在 Colab 的「运行时 → 更改运行时类型」中选择可用 GPU。启动前会检查 CUDA 算力 **≥ 8.0** 和 NVIDIA 驱动 **≥ 580**，T4 不支持。
+- `HF_TOKEN` 可选。可在 ① 填 Hugging Face 只读令牌，也可通过 Colab 左侧「密钥」添加 `HF_TOKEN` 并授予笔记本访问权限。Toybox 开启「保存到云盘」且成功挂载时，表单里的令牌会记到「我的云端硬盘/`H3Toybox/secrets.json`」，以后可以留空。Toybox 在表单填 `__CLEAR__` 可清除已保存的令牌。
 
-## 需要准备
+## H3 Toybox
 
-- **Google AI Pro 订阅**（Colab Pro 的计算单元）。L4 约每小时 1.5 个计算单元。
-- 运行时选 **L4 GPU**。A100 也能跑但很耗点数；**T4 跑不动**（int8 模型需要 compute capability 8.0 以上）。
-- （建议）**Hugging Face 只读令牌**：可直接填在笔记本 ① 的 `HF_TOKEN` 表单栏（H3 Toybox 开启云端硬盘与密钥保存时会自动记到 `H3Toybox/secrets.json`，下次留空也能自动读取），或在左侧栏「🔑 密钥」新增 `HF_TOKEN` 并开启「笔记本访问权限」。没有也能下载，只是请求过多时可能会限速。
+运行 **① 一键部署并启动 H3 Toybox**。它会更新项目、安装环境、下载模型，启动 Toybox（8190）和 ComfyUI（8188），并提供 Toybox 的 Colab 代理入口。
 
-## L4 实测时间
+| ① 的表单 | 默认值 | 用途 |
+| --- | --- | --- |
+| 主模型 | Sulphur-3 融合加速版 | 选择扩散模型预设。 |
+| HF_TOKEN | 留空 | 用于访问 Hugging Face，可读取已保存的令牌。 |
+| 保存到云盘 | 开 | 将 Toybox 素材、设置和成品保存到 `H3Toybox/`。挂载失败时会退回当前运行时。 |
+| 云盘缓存模型 | 关 | 从云盘 `H3_models/` 读取模型缓存并补齐缺失文件。 |
+| 清理旧主模型 | 关 | 清理 `diffusion_models/` 下本次未选用的其他 `.safetensors`，再检查磁盘空间。 |
 
-| 步骤 | 时间 |
-|---|---|
-| ① 检查环境＋安装 ComfyUI | 约 45 秒 |
-| ② 启动 ComfyUI | 约 30 秒 |
-| ④ 下载模型（约 37 GB） | 约 1 分钟 |
-| 生成 10 秒视频（0.4 百万像素） | 约 4 分钟 |
+- **②-a 重新打开 H3 Toybox 窗口**。代理链接失效时可重新生成入口。
+- **②-b 打开 ComfyUI 界面**。直接使用已经启动的原生界面，可以编辑和运行自己的工作流。
+- **②-c Cloudflare 备用隧道**。在「目标服务」选 `H3 Toybox (8190)` 或 `ComfyUI (8188)`，生成对应的临时链接。两条隧道可以同时运行。链接无需密码，请勿公开分享。
+- **🔍 排错诊断**。检查两个服务的进程和端口、GPU 显存、内存、磁盘余量与关键日志。
 
----
+Toybox 的参考模式支持图片、视频、声音，也可以从已有视频结尾继续生成。首尾帧模式可用首图、尾图或两张图，纯文字模式直接提交提示词。短片 Agent 将需求拆成多个片段，逐段生成并合成成片。Colab 默认使用 Gemini 规划，可切换到 OpenAI 兼容端点或本地模型。P-H3 支持文生图和最多 8 张图的编辑，第一张是待编辑图。
 
-## 操作步骤
+提示词改写默认用本地 9B，可切换 Gemini 或 OpenAI 兼容端点。远端返回拒答或不合格的参考模式结果时会回退到本地 9B，参考模式还会修正常见时间戳格式。更多操作见 [Toybox 使用说明](toybox/README.md)。
 
-### 1. 开启笔记本
+## H3 数字人
 
-点上方表格的 **Open in Colab**。也可以在 Colab 首页按「开启笔记本 → GitHub」，搜索 `Mingtha/minimax-h3-colab`。
+1. **① 安装环境**。检查 GPU，并安装 ComfyUI、ListHelper 和适用的 Manager 依赖。
+2. **② 启动 ComfyUI 与数字人工作流**。在 8188 启动服务，并把工作流放入 ComfyUI 左侧列表。
+3. **③ 打开 ComfyUI**。通过 Colab 代理打开原生界面，可勾选「下载工作流」保存 JSON。需要临时外部链接时用 **③-b Cloudflare 备用隧道**。
+4. **④ 下载模型**。选择主模型，按需勾选「云盘缓存模型」或「清理旧主模型」。完成后会同步数字人工作流使用的主模型和默认步数。
+5. **⑤ 上传人物照片**。检查缩略图和尺寸。
+6. **⑥ 提示词与参数**。填写英文描述，台词保留原文。可设置时长（5–15 秒，默认 10 秒）、分辨率（默认 0.4 百万像素）、随机种子和采样步数。换模型后可点「同步推荐步数」。
+7. **⑦ 生成视频**。监视器显示任务进度，可停止生成。结束后在笔记本中播放，默认自动下载。
 
-![Colab 首页](docs/images/01_colab_home.png)
-![从 GitHub 开启](docs/images/02_open_from_github.png)
+## 模型和采样默认值
 
-开启后先到「运行时 → 更改运行时类型」选 **L4 GPU**。
+| Sulphur-3 主模型 | 估算体积 | Toybox 快速 / 普通 | 数字人默认 |
+| --- | ---: | --- | ---: |
+| 融合加速版（TurboFusion，推荐） | 19.6 GiB | 8 步（低 4 + 高 4，Sol-Attn 稀疏） / 8 步（低 2 + 高 6，全注意力） | 6 步 |
+| 官方轻量版（W4A8） | 10.7 GiB | 20 步（低 10 + 高 10） / 24 步（低 12 + 高 12） | 20 步 |
+| 官方标准版（Raw INT8） | 19.5 GiB | 20 步（低 10 + 高 10） / 24 步（低 12 + 高 12） | 20 步 |
 
-### 2. 从上到下执行 ①②③
+Toybox 默认用快速模式。TurboFusion 普通模式使用实测锐度更高的全注意力设置。LoRA 53（`pika_h3_flex_ref2va`）、400（`MysticXXX_MMH3-V2`）和 TST 时序稳定默认关闭，可在设置中调整。
 
-- **①** 先检查 GPU 与驱动，不符合就直接停下、不会安装任何东西；通过后安装 ComfyUI、节点管理器和 [ListHelper](https://github.com/dseditor/ComfyUI-ListHelper)。依赖优先由 `uv` 合并安装，已有 CUDA 13 版 PyTorch 时会跳过重装。
-- **②** 在后台启动 ComfyUI。
-- **③** 用 Colab 内置代理开启界面：下方出现的链接显示成 `localhost` 也没关系，**直接点它**。
+- **两本共用** Qwen3-VL 32B 文本编码器（14.62 GiB）、FP16 视频 VAE（4.85 GiB）和 FP32 音频 VAE（0.57 GiB）。
+- **Toybox 额外下载** LoRA、语义桥、潜空间放大器、W4A8 量化的 9B 改写模型（6.85 GiB）及 P-H3 资产（LoRA、文本编码器和 VAE，共约 9.55 GiB）。P-H3 默认复用当前 H3 主模型。① 也会取得 MiniMax 官方的提示词指南。
+- **下载和缓存** 同时处理最多三个文件，较大文件逐个处理。可用时优先用 `aria2c` 多连接下载模型，其余通过 Hugging Face Hub 和 `hf_xet` 下载，传输失败时可回退到 Hub。启用云盘缓存时优先复制已有缓存，并将缺失文件补写回云盘。开始前按本次缺失文件估算空间，另预留 6 GiB。
 
-![① ② ③ 执行结果](docs/images/03_cells_1_to_3.png)
+## 配套 AI Skills
 
-> ③ 需要浏览器登录**跟 Colab 同一个 Google 账号**。账号不同、或要把界面交给 AI 操作时，改用 **③-b**（cloudflare 网址）。
-> ⚠️ ③-b 的网址没有密码，拿到的人都能用你的 GPU，不要贴到公开的地方。
+- [`h3-toybox-sulphur3-prompt`](skills/h3-toybox-sulphur3-prompt/SKILL.md) 为 Toybox 的视频、短片和 P-H3 生图编写提示词与参数建议。把整个目录放入 AI 客户端的 skills 目录即可使用。
+- [`h3-colab-digital-human`](skills/h3-colab-digital-human/SKILL.md) 让能运行 PowerShell 或 Python 的桌面 AI 调用 ComfyUI API。运行数字人笔记本的 ①、②、③-b、④，把隧道链接、人物照片路径和中文需求交给 AI 即可。若使用 Toybox，运行 ① 后在 ②-c 选择 `ComfyUI (8188)`，提供该链接，并让 Skill 使用 ① 下载的模型。Skill 会按需获取官方提示词指南。
 
-### 3. ④ 下载模型
+## 本地运行
 
-确认 ComfyUI 正常运行后，在 `MODEL_PRESET` 选择要下载的扩散模型。默认是 Sulphur-3 融合加速版。
+先启动已有所需模型和节点的 ComfyUI，再用其 Python 运行 `python toybox/server.py`。在浏览器打开 `http://127.0.0.1:8190`。在数据目录的 `config.json` 中可通过 `comfy_url`、`comfy_input_dir` 和 `comfy_output_dir` 指定后台与输入输出目录。本地默认使用 Qwen 生图引擎，需要使用 P-H3 时可设置 `image.engine` 为 `ph3`。
 
-![下载模型](docs/images/04_download_models.png)
+| 环境变量 | 用途 |
+| --- | --- |
+| `H3TOYBOX_PORT` | Toybox 端口，默认 `8190`。 |
+| `H3TOYBOX_DATA` | 素材、成品、任务和设置目录，默认是 `toybox/`。 |
+| `H3TOYBOX_SECRETS` | API 密钥文件，默认是数据目录下的 `secrets.json`。 |
+| `H3TOYBOX_LOCAL_CACHE` | 可选的本地媒体缓存目录。Colab 将数据存在云盘时自动启用本地缓存。 |
 
-片场监视器显示每个文件的估算体积、状态与耗时。模型通过 `hf_xet` 并发下载，最多同时传输三个文件。开启 `USE_DRIVE_CACHE` 后优先从「我的云端硬盘/H3_models」复制，缺失文件从 Hugging Face 下载后写回 Drive。
+## 维护
 
-下载前按本次缺失文件核算空间，并预留 6 GiB。切换模型时可勾选 `CLEAN_OTHER_MODELS`，先删除 `diffusion_models/` 目录中的其他 `.safetensors` 主模型，再核算空间。
-
-![从云端硬盘复制](docs/images/05_drive_cache.png)
-
-### 4a. 基础版：开始玩 ComfyUI
-
-到这里就装好了。在界面里拉节点、或把自己的工作流 JSON 拖进画面。节点管理器已开启，可以自由安装自定义节点。
-
-### 4b. 数字人版：⑤ 上传照片 → ⑥ 粘贴提示词 → ⑦ 生成
-
-数字人笔记本的 ② 会把工作流放进 ComfyUI 左侧的工作流列表。需要将 JSON 拖入界面时，在 ③ 勾选 `DOWNLOAD_WORKFLOW_JSON`。
-
-![工作流列表](docs/images/06_comfyui_workflow.png)
-
-- **⑤** 上传一张人物照片，核对缩略图、尺寸和宽高比。
-- **⑥** 执行后下方出现大输入框，把整段提示词直接粘贴进去，并设置秒数（5～15）、分辨率、seed 和采样步数。采样步数默认取 ④ 所选模型的建议值。更换主模型后可点击「同步模型推荐步数」。导演台同时显示英文词数与估算分辨率。
-- **⑦** 在拍片监视器中查看队列状态、耗时与随机种子。点击「停止生成」可取消本次任务。完成后在笔记本内播放，取消勾选 `AUTO_DOWNLOAD` 可关闭自动下载。
-
-![提示词输入框](docs/images/07_prompt_box.png)
-
-提示词要照 MiniMax 官方的 Ref2VA 格式写（英文本文、台词保留原文）。可以请 AI 用官方 [`h3-prompt-writing`](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/.claude/skills/h3-prompt-writing) skill 产生。
-
----
-
-## 交给桌面版 AI：`h3-colab-digital-human` skill
-
-`skills/h3-colab-digital-human/` 让能执行本地 PowerShell（或 Python）的桌面版 AI（Claude Desktop、ChatGPT Desktop 等）直接帮你生成：
-
-1. 你在 Colab 跑 **①、②、③-b、④**（两本笔记本都可以），把 ③-b 的网址交给 AI。
-2. 给 AI 一张人物照片的路径和一句中文需求（说什么、什么语气、几秒）。
-3. AI 看照片写提示词 → 透过 ComfyUI API 上传、生成、下载视频到你的电脑。
-
-安装：把 `skills/h3-colab-digital-human` 整个文件夹放进 AI 的 skills 目录。官方提示词指南不随本 repo 散布，skill 会引导 AI 从 MiniMax 官方 repo 下载（见 `references/H3_NOTICE.md`）。
-
-另外提供 [`skills/h3-toybox-sulphur3-prompt/`](skills/h3-toybox-sulphur3-prompt/SKILL.md)，专门面向当前 Sulphur-3 + H3 Toybox 配置生成视频、短片与 P-H3 生图提示词，并附带完整参数建议（直接将该文件夹放进你的 AI skills 目录即可使用）。
-
-## H3 Toybox：网页前端版
-
-`H3_Toybox.ipynb` 运行 **① 一键部署并启动**即可打开 H3 Toybox 网页（说明见 [`toybox/README.md`](toybox/README.md)）。代理报 404 时用 **②-a** 重新打开窗口，需要备用链接时用 **②-b**。
-
-- ① 并行拉取六个仓库，并与其他笔记本共用并发下载、Drive 缓存、磁盘核算和旧主模型清理。
-- 在 ① 选择 Sulphur-3 扩散模型。除扩散模型、文本编码器和两个 VAE 外，会自动下载 LoRA、语义桥、潜空间放大器、9B 本地提示词改写与 P-H3 生图模型。
-- 节点组：T8 audio（语义桥）、SelfLift（两段采样 + H3 TST 时序稳定）、H3 Motion Context（延伸视频）。
-- 官方提示词指南不随本 repo 散布，① 会从 MiniMax 官方 repo 下载到 `toybox/guides/`。
-- ① 根据启动时的主模型自动匹配视频步数：Sulphur-3 TurboFusion 统一为官方推荐的 8 步（快速模式启用稀疏加速，普通模式全注意力），Sulphur-3 官方 W4A8 与 Raw INT8 为快速 20 步、标准 24 步。
-- Toybox 网页已内置 HTTP Range 分段流式播放（拖动进度条流畅）、排队/运行中任务真取消、顶栏主模型显示、成品一键下载、`Ctrl+Enter` 提交与窄屏响应式布局。
-- 本地版在 Windows 用 ComfyUI 内嵌 Python 直接跑 `toybox/server.py`；`config.json` 指定 ComfyUI 网址与 input 文件夹。
-
----
-
-## 模型
-
-| 扩散模型 | Hugging Face | 大小 | 特点 |
-|---|---|---|---|
-| Sulphur-3 融合加速版（默认推荐） | [Tri-PRISM TurboFusion INT8](https://huggingface.co/OliviaRossi/Minimax-H3-Sulphur3-10Erosmax-SingularityV2-TriPrism-TurboFusion) | 约 19.6 GiB | 内置 8 步 TurboFusion 加速，数字人默认 6 步 |
-| Sulphur-3 官方轻量版 | [W4A8](https://huggingface.co/SulphurAI/Sulphur-3/blob/main/quantized/s3_w4a8.safetensors) | 约 10.7 GiB | 含 RL 的量化版，无内置加速，数字人建议 20 步 |
-| Sulphur-3 官方标准版 | [Raw INT8](https://huggingface.co/SulphurAI/Sulphur-3/blob/main/quantized/s3_raw_int8.safetensors) | 约 19.5 GiB | 无 RL 的量化版，无内置加速，数字人建议 20 步 |
-
-三个 Sulphur-3 扩散模型共用以下文件。各模型的许可协议见来源页面。
-
-| 文件 | 来源 | 大小 |
-|---|---|---|
-| `qwen3vl_32b_minimax_h3_nvfp4_awq` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | 14.6 GB |
-| `minimax_h3_video_vae_fp16` | Comfy-Org/MiniMax-H3 | 4.9 GB |
-| `minimax_h3_audio_vae_fp32` | Comfy-Org/MiniMax-H3 | 0.6 GB |
-
-## 踩过的坑（笔记本里已处理）
-
-| 症状 | 原因 | 处理 |
-|---|---|---|
-| cloudflare 网址开界面显示「拒绝访问」403 | 浏览器 Origin 与转进来的 Host 对不上 | 启动加 `--enable-cors-header` |
-| cloudflare 网址卡在加载画面 | 通道输出接 PIPE 没人读，塞满就停 | 将输出写入文件 |
-| Colab 代理下点开工作流列表出现 404 | 代理把网址里的 `%2F` 解开，路径变两段 | 预装一个补路由的小插件（`tools/userdata_slash_fix.py`） |
-| 驱动版本太旧 | int8 ConvRot 需要 CUDA 13（驱动 580 以上） | ① 先检查，不符就停下 |
-
-## 给维护者
-
-三本笔记本由 `tools/build_notebooks.py` 产生，**不要直接改 ipynb**：
+修改 `tools/build_notebooks.py` 或 `tools/colab_runtime.py` 后，重新生成两本笔记本。生成时会检查数字人 API 工作流与 Skill 自带版本的一致性，并编译各代码格。
 
 ```bash
-python tools/build_notebooks.py
+python3 tools/build_notebooks.py
 ```
 
-- `workflows/H3_digital_human.json`：ComfyUI 界面格式工作流
-- `workflows/H3_digital_human_api.json`：⑦ 使用的 API 工作流。生成脚本会核对它与 skill 中 API 工作流的核心节点、默认模型、步数与其他字段，允许提示词、照片和输出文件名前缀不同。
+| 目录 | 内容 |
+| --- | --- |
+| [`tools/`](tools/) | Colab 运行时、笔记本生成器和 ComfyUI 代理兼容插件。 |
+| [`toybox/`](toybox/) | Toybox 服务、网页前端、工作流模板和提示词资料。 |
+| [`workflows/`](workflows/) | 数字人的 ComfyUI 界面工作流和 API 工作流。 |
+| [`skills/`](skills/) | Toybox 提示词与数字人远程生成的 AI Skills。 |
+
+两个启动入口会检查 GPU、驱动和 CUDA 13 版 PyTorch，兼容时复用现有 PyTorch。带条件启用的 Manager 保留已有配置。Colab 代理会解码工作流路径中的 `%2F`，内置补充路由避免打开工作流时出现 404。ComfyUI 启动时启用 CORS 和响应压缩，备用隧道日志按端口写入文件，避免管道写满阻塞。
