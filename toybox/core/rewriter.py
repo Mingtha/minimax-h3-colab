@@ -342,6 +342,10 @@ def http_json(url, payload=None, headers=None, timeout=600, retries=2):
         raise RuntimeError(f"HTTP {e.code}：{str(detail)[:600]}")
     except urllib.error.URLError as e:
         raise RuntimeError(f"连不上端点：{e.reason}")
+    except OSError as e:
+        raise RuntimeError(f"远程调用中断：{e}") from e
+    except ValueError as e:
+        raise RuntimeError("端点没有返回有效的 JSON") from e
 
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -360,10 +364,21 @@ def rewrite_gemini(gm, rw, system, parts, max_tokens=None):
         payload["system_instruction"] = {"parts": [{"text": system}]}
     out = http_json(f"{GEMINI_BASE}/models/{urllib.parse.quote(model)}:generateContent", payload,
                     {"x-goog-api-key": gm["api_key"]})
-    try:
-        return "".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"] if not p.get("thought")).strip()
-    except (KeyError, IndexError):
-        raise RuntimeError("Gemini 没有返回内容：" + json.dumps(out, ensure_ascii=False)[:400])
+    if not isinstance(out, dict):
+        raise RuntimeError("Gemini 返回了无效的响应")
+    candidates = out.get("candidates") or []
+    if not candidates:
+        reason = (out.get("promptFeedback") or {}).get("blockReason")
+        raise RuntimeError(f"Gemini 没有返回候选结果（{reason or '缺少 candidates'}）")
+    candidate = candidates[0]
+    reason = candidate.get("finishReason")
+    if reason in {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "SPII", "IMAGE_SAFETY"}:
+        raise RuntimeError(f"Gemini 拦截了输出（{reason}）")
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(p.get("text") or "" for p in parts if not p.get("thought")).strip()
+    if not text:
+        raise RuntimeError(f"Gemini 没有返回文本（{reason or '缺少文本内容'}）")
+    return text
 
 
 def openai_url(base):
@@ -400,21 +415,29 @@ def rewrite(cfg, req, cancel_check=None, on_queue_state=None):
     expected_pics = len(chosen["image"]) if task == "Ref2VA" else 0
     t0 = time.time()
     fallback_from = None
-    if provider == "gemini":
-        text = rewrite_gemini(rw["gemini"], rw, system, parts)
-    elif provider == "openai":
-        text = rewrite_openai(rw["openai"], rw, system, parts)
-    else:
-        text = rewrite_local(cfg, system, parts, uuid.uuid4().hex[:8],
-                             cancel_check=cancel_check, on_queue_state=on_queue_state)
-    text = re.sub(r"^```\w*\n|\n```$", "", text.strip())
     issue = None
-    if task == "Ref2VA":
-        text, issue = normalize_ref(text, duration, expected_pics=expected_pics)
-    elif is_refusal(text):
-        issue = "改写模型触发安全拒答"
+    try:
+        if provider == "gemini":
+            text = rewrite_gemini(rw["gemini"], rw, system, parts)
+        elif provider == "openai":
+            text = rewrite_openai(rw["openai"], rw, system, parts)
+        else:
+            text = rewrite_local(cfg, system, parts, uuid.uuid4().hex[:8],
+                                 cancel_check=cancel_check, on_queue_state=on_queue_state)
+    except RuntimeError as exc:
+        if provider not in ("gemini", "openai") or (cancel_check and cancel_check()):
+            raise
+        issue = str(exc) or type(exc).__name__
+    else:
+        text = re.sub(r"^```\w*\n|\n```$", "", text.strip())
+        if task == "Ref2VA":
+            text, issue = normalize_ref(text, duration, expected_pics=expected_pics)
+        elif is_refusal(text):
+            issue = "改写模型触发安全拒答"
     if issue and provider != "local":
-        logging.warning("Remote rewriter (%s) returned invalid output (%s); falling back to local 9B rewriter.",
+        if cancel_check and cancel_check():
+            raise RuntimeError("改写已取消")
+        logging.warning("Remote rewriter (%s) failed (%s); falling back to local 9B rewriter.",
                         provider, issue)
         fallback_from = provider
         provider = "local"

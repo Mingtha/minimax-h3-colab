@@ -4,6 +4,7 @@ import json
 import logging
 import queue
 import re
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -12,11 +13,15 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from .comfy import comfy_download
 from .jobs import cancel_job, generate, get_jobs_snapshot, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
-from .media import add_output_to_library, asset, folder_action, library_index, media_path
-from .rewriter import rewrite, rewrite_gemini, rewrite_local, rewrite_openai
-from .store import AGENT_PATH, JOBS_PATH, load_json, save_json
-from .workflows import ASPECTS
+from .media import add_output_to_library, asset, folder_action, join_many_clips, library_index, media_path
+from .rewriter import is_refusal, rewrite, rewrite_gemini, rewrite_local, rewrite_openai
+from .store import (
+    AGENT_PATH, JOBS_PATH, LOCAL_OUTPUTS, OUTPUTS, atomic_copy_file, load_json, local_comfy_output,
+    resolve_output_file, safe_local_file, save_json, sync_file_to_drive, unlink_on_drive,
+)
+from .workflows import ASPECTS, dims
 
 VALID_PLANNERS = ("gemini", "openai", "local")
 
@@ -156,28 +161,47 @@ def agent_log(run_id, text):
                 break
 
 
-def agent_chat(cfg, system, parts, *, run_id=None):
-    """The planner: Gemini, OpenAI-compatible endpoint (reusing rewriter settings), or local 9B VLM."""
-    ag = cfg["agent"]
-    rw = cfg["rewriter"]
-    provider = ag.get("provider") or "gemini"
-    knobs = {"temperature": float(ag["temperature"]), "top_p": 0.9, "max_length": max(4096, int(rw.get("max_length", 8192)))}
+def _agent_remote_chat(ag, rw, provider, knobs, system, parts):
     if provider == "gemini":
         key_file = Path(ag.get("gemini_key_file") or "")
         key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else rw["gemini"].get("api_key", "")
         model = (rw["gemini"].get("model") or ag.get("gemini_model") or "gemini-3.8-flash").strip()
         return rewrite_gemini({"api_key": key, "model": model}, knobs, system, parts, max_tokens=8192)
-    if provider == "local":
-        local_cfg = copy.deepcopy(cfg)
-        local_cfg["rewriter"].update(temperature=knobs["temperature"], top_p=knobs["top_p"], max_length=knobs["max_length"])
-        tag = f"ag_{run_id or uuid.uuid4().hex[:6]}"
-        return rewrite_local(local_cfg, system, parts, tag, cancel_check=(lambda: run_id in AGENT_CANCEL) if run_id else None)
     oa = rw.get("openai") or {}
     if (oa.get("base_url") or "").strip():
         oa_conf = {"base_url": oa["base_url"], "api_key": oa.get("api_key", ""), "model": oa.get("model") or ag.get("model", "")}
     else:
         oa_conf = {"base_url": ag.get("base_url", ""), "api_key": "", "model": ag.get("model", "")}
     return rewrite_openai(oa_conf, knobs, system, parts, max_tokens=8192)
+
+
+def _agent_chat_with_fallback(cfg, system, parts, *, run_id=None, force_local=False):
+    ag, rw = cfg["agent"], cfg["rewriter"]
+    provider = ag.get("provider") or "gemini"
+    knobs = {"temperature": float(ag["temperature"]), "top_p": 0.9, "max_length": max(4096, int(rw.get("max_length", 8192)))}
+    if provider != "local" and not force_local:
+        try:
+            raw = _agent_remote_chat(ag, rw, provider, knobs, system, parts)
+        except RuntimeError as exc:
+            reason = str(exc)
+        else:
+            if not is_refusal(raw):
+                return raw, False
+            reason = "模型拒答或未返回文本"
+        if run_id in AGENT_CANCEL:
+            raise _AgentStopped()
+        if run_id:
+            agent_log(run_id, f"{provider} 规划受限或失败（{reason}），已自动切换本地 9B 规划")
+    local_cfg = copy.deepcopy(cfg)
+    local_cfg["rewriter"].update(knobs)
+    tag = f"ag_{run_id or uuid.uuid4().hex[:6]}"
+    return rewrite_local(local_cfg, system, parts, tag,
+                         cancel_check=(lambda: run_id in AGENT_CANCEL) if run_id else None), True
+
+
+def agent_chat(cfg, system, parts, *, run_id=None, force_local=False):
+    """Return planner text from Gemini, an OpenAI-compatible endpoint, or the local 9B model."""
+    return _agent_chat_with_fallback(cfg, system, parts, run_id=run_id, force_local=force_local)[0]
 
 
 def parse_contract(text):
@@ -343,7 +367,7 @@ def agent_plan(cfg, run, revise=None):
     else:
         parts.append(("text", f"指示：{run['instruction']}"))
     t0 = time.time()
-    raw = agent_chat(cfg, system, parts, run_id=run["id"])
+    raw, used_local = _agent_chat_with_fallback(cfg, system, parts, run_id=run["id"])
     plan = parse_contract(raw)
     errors = ["输出不是合法的 JSON"] if plan is None else check_contract(plan, labels, total)[1]
     rounds = 1
@@ -353,7 +377,7 @@ def agent_plan(cfg, run, revise=None):
         agent_log(run["id"], "契约检查没过，送回修正：" + "；".join(errors))
         fix = parts + [("text", "你上一版的输出：\n" + raw[:6000] + "\n\n有这些问题，只修正它们，输出完整 JSON：\n- "
                         + "\n- ".join(errors))]
-        raw2 = agent_chat(cfg, system, fix, run_id=run["id"])
+        raw2, _ = _agent_chat_with_fallback(cfg, system, fix, run_id=run["id"], force_local=used_local)
         plan2 = parse_contract(raw2)
         rounds = 2
         if plan2 is not None:
@@ -422,6 +446,75 @@ def wait_job(cfg, job_id, run_id):
         wait_jobs_change(seq, timeout=2.0)
 
 
+def _finish_agent_run(cfg, run, jobs, items):
+    run_id = run["id"]
+    segs = run["segments"]
+    last = segs[-1]
+    last_job = jobs.get(last.get("job"), {})
+    old_final = last.get("video") or last_job.get("full_video")
+    if len(segs) == 1 or (old_final and not last.get("clip")):
+        agent_update(run_id, status="done", final={"full_video": old_final, "video": last_job.get("video")})
+        return
+
+    agent_log(run_id, f"全部 {len(segs)} 段已生成，正在一次性拼接成片…")
+    name = f"agent_{run_id}_full.mp4"
+    first_job = jobs.get(segs[0].get("job"), {})
+    width, height = first_job.get("width"), first_job.get("height")
+    if not (width and height):
+        width, height = dims(run["aspect"], run["resolution"])
+    with tempfile.TemporaryDirectory(prefix="h3t-agent-") as work:
+        work_dir = Path(work)
+        clips = []
+        # Legacy extension runs may already have a cumulative prefix. Use it once when resuming.
+        start = 0
+        for i in range(len(segs) - 2, -1, -1):
+            seg = segs[i]
+            if not seg.get("clip") and seg.get("video"):
+                path = resolve_output_file(seg["video"])
+                item = items.get(seg.get("asset"))
+                if path is None and item and (item.get("file") or item.get("path")):
+                    library_path = media_path(item, cfg)
+                    if library_path.is_file():
+                        path = library_path
+                if path is not None:
+                    clips.append(path)
+                    start = i + 1
+                    break
+        for i, seg in enumerate(segs[start:], start):
+            info = jobs.get(seg.get("job"), {}).get("video")
+            path = local_comfy_output(cfg, info)
+            item = items.get(seg.get("asset"))
+            if path is None and item and (item.get("file") or item.get("path")):
+                library_path = media_path(item, cfg)
+                if library_path.is_file() and (seg.get("clip") or not seg.get("video") or not run.get("chain", True)):
+                    path = library_path
+            if path is None:
+                if not info:
+                    raise RuntimeError(f"找不到第 {i + 1} 段的视频文件")
+                path = work_dir / f"clip_{i}.mp4"
+                comfy_download(cfg, info, path)
+            clips.append(path)
+        joined = work_dir / name
+        join_many_clips(clips, joined, width=width, height=height)
+        dest = (LOCAL_OUTPUTS or OUTPUTS) / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".agent-", dir=dest.parent) as staging:
+            staged = Path(staging) / name
+            atomic_copy_file(joined, staged)
+            with AGENT_LOCK:
+                runs = agent_runs()
+                current = next((r for r in runs if r["id"] == run_id), None)
+                if current is None:
+                    return
+                if run_id in AGENT_CANCEL:
+                    raise _AgentStopped()
+                staged.replace(dest)
+                if LOCAL_OUTPUTS is not None:
+                    sync_file_to_drive(dest, OUTPUTS / name)
+                current.update(status="done", final={"full_video": name})
+                save_json(AGENT_PATH, runs)
+
+
 def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
     try:
         run = next((r for r in agent_runs() if r["id"] == run_id), None)
@@ -461,6 +554,7 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
         plan = run["plan"]
         labels = [f"图片{i}" for i in range(1, len(run.get("images") or []) + 1)]
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
+        new_jobs, new_items = {}, {}
         for k in range(start, len(plan["segments"])):
             if run_id in AGENT_CANCEL:
                 raise _AgentStopped()
@@ -473,7 +567,7 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                 tray.append({"id": prev_asset, "use_audio": True, "extend": True})
             req = {"mode": "ref", "prompt": segment_prompt(plan, k, labels=labels), "tray": tray, "seconds": seg["seconds"],
                    "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
-                   "skill": run.get("skill", ""), "fast": bool(run.get("fast", True)), "seed": None}
+                   "skill": run.get("skill", ""), "fast": bool(run.get("fast", True)), "seed": None, "skip_join": True}
             segs = cur_run["segments"]
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
             if agent_update(run_id, segments=segs) is None:
@@ -496,12 +590,20 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                 return
             item = add_output_to_library(cfg, job["id"], run.get("folder"))
             prev_asset = item["id"]
-            segs[k].update(status="done", asset=item["id"], video=job.get("full_video") or None)
+            new_jobs[job["id"]], new_items[item["id"]] = job, item
+            segs[k].update(status="done", asset=item["id"], video=None, clip=True)
             if agent_update(run_id, segments=segs) is None:
                 return
-        last = agent_runs_get(run_id)["segments"][-1]
-        final_job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == last.get("job")), {})
-        agent_update(run_id, status="done", final={"full_video": final_job.get("full_video"), "video": final_job.get("video")})
+        jobs = {job["id"]: job for job in load_json(JOBS_PATH, [])}
+        jobs.update(new_jobs)
+        items = {item["id"]: item for item in library_index()}
+        items.update(new_items)
+        current = next((r for r in agent_runs() if r["id"] == run_id), None)
+        if current is None:
+            return
+        if run_id in AGENT_CANCEL:
+            raise _AgentStopped()
+        _finish_agent_run(cfg, current, jobs, items)
         agent_log(run_id, "完成 🎬")
     except _AgentStopped:
         with AGENT_LOCK:
@@ -711,10 +813,13 @@ def agent_retry(cfg, b):
                 if chain and seg.get("asset") not in existing_assets:
                     break
                 start += 1
-            if start >= len(plan_segs):
+            if start >= len(plan_segs) and not any(s.get("clip") for s in old_segs[:start]):
                 start = len(plan_segs) - 1
             run["segments"] = old_segs[:start] + [{"status": "waiting"} for _ in plan_segs[start:]]
-            note = f"断点续拍：保留前 {start} 段，从第 {start + 1} 段继续" if start > 0 else "重试：从第 1 段开始生成"
+            if start == len(plan_segs):
+                note = "重试：所有片段已生成，重新拼接成片"
+            else:
+                note = f"断点续拍：保留前 {start} 段，从第 {start + 1} 段继续" if start > 0 else "重试：从第 1 段开始生成"
         run.update(status="queued", final=None)
         run.pop("error", None)
         run.setdefault("log", []).append([round(time.time()), note])
@@ -732,6 +837,17 @@ def agent_delete(cfg, run_id):
                 AGENT_CANCEL.add(run_id)
             save_json(AGENT_PATH, [r for r in runs if r["id"] != run_id])
     if run is not None:
+        name = f"agent_{run_id}_full.mp4"
+        # An edit or failed retry can clear final while the previous output is still on disk.
+        has_final = (run.get("final") or {}).get("full_video") == name
+        if LOCAL_OUTPUTS is not None:
+            local = safe_local_file(LOCAL_OUTPUTS, name)
+            if local is not None:
+                has_final = has_final or local.is_file()
+                local.unlink(missing_ok=True)
+        drive = safe_local_file(OUTPUTS, name)
+        if drive is not None and (has_final or drive.is_file()):
+            unlink_on_drive(drive)
         notify_jobs_changed()
         for seg in run.get("segments") or []:
             if seg.get("job") and seg.get("status") != "done":

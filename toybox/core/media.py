@@ -331,3 +331,33 @@ def join_clips(first, second, dest, *, width, height, first_has_audio=True):
            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", JOIN_CRF, "-preset", "veryfast",
            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
     subprocess.run(cmd, check=True, capture_output=True)
+
+
+def join_many_clips(clips, dest, *, width, height):
+    """Conform every segment in the filter graph and encode the concatenated film once."""
+    if not clips:
+        raise ValueError("没有可拼接的视频片段")
+    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error"]
+    filters, streams = [], []
+    for i, clip in enumerate(clips):
+        path, audio_hint = clip if isinstance(clip, tuple) else (clip, None)
+        duration, _, detected_audio, _, _ = probe_video(path)
+        has_audio = detected_audio if audio_hint is None else audio_hint
+        cmd += ["-i", str(path)]
+        # Match the video frame grid so short or long input audio cannot shift the next cut.
+        seconds = max(1, round(duration * FPS)) / FPS
+        filters.append(f"[{i}:v:0]setpts=PTS-STARTPTS,fps={FPS},"
+                       f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                       f"crop={width}:{height},setsar=1[v{i}]")
+        audio = (f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo,apad" if has_audio
+                 else "anullsrc=channel_layout=stereo:sample_rate=48000")
+        filters.append(f"{audio},atrim=duration={seconds:.9f},asetpts=PTS-STARTPTS[a{i}]")
+        streams.append(f"[v{i}][a{i}]")
+    output = ["[v0]", "[a0]"]
+    if len(clips) > 1:
+        filters.append(f"{''.join(streams)}concat=n={len(clips)}:v=1:a=1[v][a]")
+        output = ["[v]", "[a]"]
+    cmd += ["-filter_complex_threads", "1", "-filter_complex", ";".join(filters), "-map", output[0], "-map", output[1],
+            "-c:v", "libx264", "-crf", JOIN_CRF, "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
+    subprocess.run(cmd, check=True, capture_output=True)

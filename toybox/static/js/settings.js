@@ -121,6 +121,7 @@ function openSettings(provider) {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   $("#cfgSparse").value = c.sparse_attention;
+  $("#cfgRefImgSize").value = c.ref_image_size || "match";
   $("#cfgTst").checked = Boolean(c.tst);
   $("#cfgAgentMax").value = c.agent.max_seconds;
   $("#cfgThinking").checked = rw.thinking;
@@ -180,6 +181,7 @@ async function saveSettings() {
   c.unet = $("#cfgUnet").value || c.unet;
   c.image.ph3.unet = $("#cfgPh3Unet").value;
   c.sparse_attention = $("#cfgSparse").value;
+  c.ref_image_size = $("#cfgRefImgSize").value;
   c.tst = $("#cfgTst").checked;
   c.agent.max_seconds = $("#cfgAgentMax").value;
   const provider = $("[name=provider]:checked")?.value || "local";

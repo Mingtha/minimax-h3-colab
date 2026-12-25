@@ -196,9 +196,16 @@ class Monitor(threading.Thread):
         u = urllib.parse.urlparse(comfy_url)
         host, port = u.hostname, u.port or (443 if u.scheme == "https" else 80)
         sock = socket.create_connection((host, port), timeout=30)
-        if u.scheme == "https":
-            import ssl
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        try:
+            if u.scheme == "https":
+                import ssl
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            self._listen_socket(sock, u, host, port)
+        finally:
+            self.connected = False
+            sock.close()
+
+    def _listen_socket(self, sock, u, host, port):
         key = base64.b64encode(os.urandom(16)).decode()
         sock.sendall((f"GET {u.path.rstrip('/')}/ws?clientId={self.client_id} HTTP/1.1\r\nHost: {host}:{port}\r\n"
                       f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
@@ -211,22 +218,25 @@ class Monitor(threading.Thread):
             head += chunk
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             raise ConnectionError("websocket refused")
-        buf = head.split(b"\r\n\r\n", 1)[1]
+        buf = bytearray(head.split(b"\r\n\r\n", 1)[1])
         sock.settimeout(None)
         self.connected = True
 
         def read(n):
-            nonlocal buf
             while len(buf) < n:
                 chunk = sock.recv(65536)
                 if not chunk:
                     raise ConnectionError("websocket closed")
-                buf += chunk
-            out, buf = buf[:n], buf[n:]
+                buf.extend(chunk)
+            out = buf[:n]
+            del buf[:n]
             return out
 
+        frag_opcode = None
+        fragments = bytearray()
         while True:
             b1, b2 = read(2)
+            fin = bool(b1 & 0x80)
             opcode, length = b1 & 0x0F, b2 & 0x7F
             if length == 126:
                 length = struct.unpack(">H", read(2))[0]
@@ -239,9 +249,27 @@ class Monitor(threading.Thread):
             if opcode == 8:
                 raise ConnectionError("websocket closed")
             if opcode == 9:  # ping -> masked pong
+                payload = payload[:125]
                 m = os.urandom(4)
                 sock.sendall(bytes([0x8A, 0x80 | len(payload)]) + m + bytes(c ^ m[i % 4] for i, c in enumerate(payload)))
-            elif opcode == 1:
+            if opcode >= 8:
+                continue
+            if opcode == 0:
+                if frag_opcode is None:
+                    raise ConnectionError("websocket unexpected continuation")
+                fragments.extend(payload)
+                if not fin:
+                    continue
+                opcode, payload = frag_opcode, fragments
+                frag_opcode, fragments = None, bytearray()
+            elif opcode in (1, 2):
+                if frag_opcode is not None:
+                    raise ConnectionError("websocket incomplete fragmented message")
+                if not fin:
+                    frag_opcode = opcode
+                    fragments.extend(payload)
+                    continue
+            if opcode == 1:
                 try:
                     self.handle(json.loads(payload))
                 except Exception:
@@ -302,32 +330,45 @@ _MODEL_LIST_CACHE = {}
 _MODEL_LIST_LOCK = threading.Lock()
 
 
-def _list_models(cfg, node, extract, force):
+def _list_models(cfg, node, extract, force, *, timeout=60):
     key = (cfg["comfy_url"], node)
     with _MODEL_LIST_LOCK:
         cached = _MODEL_LIST_CACHE.get(key)
         if not force and cached and time.monotonic() < cached[0]:
             return list(cached[1])
-    info = comfy(cfg, f"/object_info/{node}")
+    info = comfy(cfg, f"/object_info/{node}", timeout=timeout)
     names = extract(info)
     with _MODEL_LIST_LOCK:
         _MODEL_LIST_CACHE[key] = (time.monotonic() + MODEL_LIST_TTL, tuple(names))
     return names
 
 
-def _unet_names(info):
-    names = info.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [])
+def _combo_names(names, *, allow_dict_keys=False):
     while True:
         if isinstance(names, dict):
             names = next((names[k] for k in ("options", "choices", "values")
-                          if isinstance(names.get(k), (list, dict))), list(names))
+                          if isinstance(names.get(k), (list, dict))), list(names) if allow_dict_keys else None)
         elif isinstance(names, list) and names and isinstance(names[0], (list, dict)):
             names = names[0]
-        elif isinstance(names, list) and len(names) > 1 and names[0] == "COMBO" and isinstance(names[1], dict):
-            names = names[1].get("options", [])
+        elif isinstance(names, list) and names and names[0] == "COMBO":
+            names = names[1] if len(names) > 1 else None
         else:
             break
-    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    if not isinstance(names, list):
+        raise ValueError("ComfyUI 没有返回模型选项")
+    return [n for n in names if isinstance(n, str)]
+
+
+def _unet_names(info):
+    names = info.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [])
+    try:
+        return _combo_names(names, allow_dict_keys=True)
+    except ValueError:
+        return []
+
+
+def _lora_names(info):
+    return _combo_names(info["LoraLoaderModelOnly"]["input"]["required"]["lora_name"])
 
 
 def _rewriter_names(info):
@@ -337,6 +378,10 @@ def _rewriter_names(info):
 
 def list_unets(cfg, *, force=False):
     return _list_models(cfg, "UNETLoader", _unet_names, force)
+
+
+def list_loras(cfg, *, force=False):
+    return _list_models(cfg, "LoraLoaderModelOnly", _lora_names, force, timeout=5)
 
 
 def list_rewriter_models(cfg, *, force=False):

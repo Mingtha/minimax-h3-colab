@@ -478,7 +478,7 @@
       "widgets_values": [
         1108164926251196,
         "randomize",
-        6,
+        8,
         1,
         "res_multistep",
         "simple",
@@ -487,7 +487,7 @@
       "widgets_values_named": {
         "seed": 1108164926251196,
         "control_after_generate": "randomize",
-        "steps": 6,
+        "steps": 8,
         "cfg": 1,
         "sampler_name": "res_multistep",
         "scheduler": "simple",

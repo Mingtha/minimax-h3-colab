@@ -100,11 +100,11 @@ def _insert_job(job, cfg, req):
 
 def _build_video(cfg, req, job, final_text, chosen, src, tail):
     size = (job["width"], job["height"])
+    wf, seed = build_generate(cfg, final_text, chosen, job["task"], req, size, {"tail_name": tail} if src else None)
     if src:
         source_path = resolve_library_file(cfg, src["file"]) or (LIBRARY / src["file"])
         conform(source_path, comfy_input_dir(cfg, required=True) / tail, *size, src.get("has_audio"),
                 tail=cfg["extend"]["tail_seconds"])
-    wf, seed = build_generate(cfg, final_text, chosen, job["task"], req, size, {"tail_name": tail} if src else None)
     return wf, {"seed": seed, "unet": wf[N_UNET]["inputs"]["unet_name"], "steps": wf[N_SCHED]["inputs"]["steps"],
                 "transition_step": wf[N_SAMPLER]["inputs"].get("transition_step", 0)}
 
@@ -129,6 +129,8 @@ def generate(cfg, req):
            "first_id": req.get("first_id"), "last_id": req.get("last_id"), "fast": bool(req.get("fast", True))}
     if src:
         job["extend"] = {"source_id": src["id"], "source_name": src["name"], "has_audio": src.get("has_audio", False)}
+        if bool(req.get("skip_join", False)):
+            job["extend"]["skip_join"] = True
     if req.get("rewrite") and not req.get("final_prompt"):
         seed = int(req["seed"]) if req.get("seed") not in (None, "") else -1
         job.update(id="rw_" + uuid.uuid4().hex[:10], status="rewriting", created=time.time(),
@@ -559,10 +561,12 @@ def _refresh_jobs(cfg):
                     job["elapsed"] = round(max(0.0, (st.get("finished") or finished) - st["started"]), 1)
                 if vid_info:
                     sync_comfy_output_to_drive(cfg, vid_info)
-                if job.get("extend") and job["video"]:
+                if job.get("extend") and vid_info and not job["extend"].get("skip_join"):
                     job["status"] = "joining"
                     joining.append(dict(job))
                 else:
+                    if (job.get("extend") or {}).get("skip_join"):
+                        clean_extend_tail(cfg, job)
                     job["status"] = "done"
             elif prompt_id in running:
                 job["status"] = "running"

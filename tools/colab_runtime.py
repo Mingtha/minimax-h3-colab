@@ -33,7 +33,7 @@ COMFY_DIR = Path("/content/ComfyUI")
 TOYBOX_DIR = REPO_DIR / "toybox"
 REPO_URL = "https://github.com/Mingtha/minimax-h3-colab.git"
 
-NOTEBOOK_VERSION = "v2026.12.26-1"
+NOTEBOOK_VERSION = "v2026.12.26-2"
 
 MODEL_PRESETS = {
     "Sulphur-3 融合加速版 (TurboFusion，推荐)": {
@@ -41,7 +41,7 @@ MODEL_PRESETS = {
         "file": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
         "size_gb": 19.6,
         "accelerated": True,
-        "steps": 6,
+        "steps": 8,
     },
     "Sulphur-3 官方轻量版 (W4A8)": {
         "repo": "SulphurAI/Sulphur-3",
@@ -76,7 +76,7 @@ STATE = sys.modules.setdefault(
         token_managed=False,
         capability=None,
         selected_unet=None,
-        selected_steps=6,
+        selected_steps=8,
         image_info=None,
         prompt_widgets=None,
         video_task=None,
@@ -890,8 +890,9 @@ def _toy_assets(model_preset: str):
     assets, selected, info = _base_assets(model_preset)
     model_dir = COMFY_DIR / "models"
     mirror = "dseditor/minimax-h3-studio-assets"
-    assets.append(("Comfy-Org/MiniMax-H3", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
-                   model_dir / "loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1.83))
+    if not info["accelerated"]:
+        name = "loras/pika_h3_flex_ref2va_v1_bf16.safetensors"
+        assets.append(("Comfy-Org/MiniMax-H3", name, model_dir / name, 1.83))
     assets += [(mirror, name, model_dir / name, size) for name, size in [
         ("loras/MysticXXX_MMH3-V2.safetensors", 0.17),
         ("loras/H3_Combat_V2.safetensors", 0.15),
@@ -1244,7 +1245,7 @@ def digital_prompt() -> None:
     dur_box = W.IntSlider(value=10, min=5, max=15, description="时长(秒)")
     mp_box = W.FloatText(value=0.4, description="百万像素")
     seed_box = W.IntText(value=-1, description="随机种子")
-    steps_box = W.IntSlider(value=STATE.selected_steps or 6, min=4, max=30, description="采样步数")
+    steps_box = W.IntSlider(value=STATE.selected_steps or 8, min=4, max=30, description="采样步数")
     info_line = W.HTML()
 
     def update(_=None):
@@ -1265,7 +1266,7 @@ def digital_prompt() -> None:
     sync = W.Button(description="同步推荐步数")
     restore.on_click(lambda _: setattr(prompt_box, "value", sample_prompt))
     clear.on_click(lambda _: setattr(prompt_box, "value", ""))
-    sync.on_click(lambda _: setattr(steps_box, "value", STATE.selected_steps or 6))
+    sync.on_click(lambda _: setattr(steps_box, "value", STATE.selected_steps or 8))
     prompt_box.observe(update, names="value")
     mp_box.observe(update, names="value")
     update()

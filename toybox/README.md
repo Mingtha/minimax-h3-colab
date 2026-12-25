@@ -57,7 +57,7 @@ SelfLift 采样器会把 `minimax_keyframes` 缩到低分辨率阶段，所以�
 
 ## ⚡ 快速模式（默认开）
 
-SelfLift 会按当前 Sulphur-3 主模型是否内置加速自动匹配步数：TurboFusion 采用官方 8 步（快速模式 `4 低 + 4 高 + Sol-Attn` 稀疏加速；普通/质量模式 `2 低 + 6 高 + 全注意力`，实测锐度最高）；Sulphur-3 官方 W4A8 和 Raw INT8 为快速 20 步、标准 24 步（`steps_unaccelerated`）。`pika_h3_flex_ref2va`（53）、`MysticXXX_MMH3-V2`（400）与 `SelfLiftH3TST` 默认关闭以保证 Sulphur-3 最高锐度，均可在设置中按需开启。
+SelfLift 会按当前 Sulphur-3 主模型是否内置加速自动匹配步数：TurboFusion 采用官方 8 步（快速模式 `4 低 + 4 高 + Sol-Attn` 稀疏加速；普通/质量模式 `2 低 + 6 高 + 全注意力`，实测锐度最高）；Sulphur-3 官方 W4A8 和 Raw INT8 为快速 20 步、标准 24 步（`steps_unaccelerated`）。`pika_h3_flex_ref2va`（53）、`MysticXXX_MMH3-V2`（400）与 `SelfLiftH3TST` 默认关闭以保证 Sulphur-3 最高锐度，TurboFusion 部署跳过 LoRA 53（1.83 GiB）。「⚙ 设置 → 🎬 主模型」中的参考图编码精度默认 `match`（跟随视频分辨率），也可用 `max`（原生高精度，最高 2048 px，增加耗时和显存）。
 
 ## 📁 素材库文件夹
 
@@ -84,4 +84,4 @@ Colab ① 默认勾选「保存到云盘」，将数据存到「我的云端硬�
 - **启动**应用本次选择的主模型和默认步数。L4 运行时向服务传入 `H3TOYBOX_GPU_PROFILE=l4`。在系统内存低于 72 GiB 的运行时，9B 模型改写后会卸载。
 - **②-a** 在 Colab 代理失效时重新打开 Toybox 窗口，**②-b** 打开原生 ComfyUI 界面，**②-c** 可下拉选择 Toybox 或 ComfyUI 生成备用隧道。
 
-短片 Agent 的「停止」会结束后续分段生成；单个视频/图片任务支持在结果卡片点击「⏹ 停止」取消排队或中断生成，视频播放支持 HTTP Range 分段流式传输与一键下载。
+短片 Agent 逐段生成独立视频，全部完成后一次性拼接。远程规划或改写失败、拒答时自动回退到本地 9B。「停止」会结束后续分段生成；单个视频/图片任务支持在结果卡片点击「⏹ 停止」取消排队或中断生成，视频播放支持 HTTP Range 分段流式传输与一键下载。

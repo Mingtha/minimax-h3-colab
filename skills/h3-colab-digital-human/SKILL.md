@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <�
 powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <网址> -Image <照片> -PromptFile prompt.txt -Seconds 10 -Out <输出.mp4>
 ```
 - 秒数 5～15，默认分辨率 0.4MP，seed 默认随机（`-Seed` 可固定）。
-- 默认使用 Sulphur-3 融合加速版（Tri-PRISM TurboFusion INT8），采样 6 步。如果 ④ 选择了其他模型，传入 ComfyUI 已安装的模型文件名和采样步数。
+- 默认使用 Sulphur-3 融合加速版（Tri-PRISM TurboFusion INT8），采样 8 步。如果 ④ 选择了其他模型，传入 ComfyUI 已安装的模型文件名和采样步数。
   例如，官方轻量版用 PowerShell 的 `-Model s3_w4a8.safetensors -Steps 20`，或 Python 的 `--model s3_w4a8.safetensors --steps 20`。
   官方 Raw INT8 版建议 20 步，原版 PRISM INT8 建议 6 步。省略参数时沿用模板设置。
 - L4 生成 10 秒大约 4 分钟；脚本每 10 秒回报一次进度，跑完输出 `[DONE]` 与文件位置。

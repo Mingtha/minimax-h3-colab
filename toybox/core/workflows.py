@@ -4,10 +4,10 @@ import re
 import time
 import uuid
 
-from .comfy import N_IMG_SAMPLER, N_SAMPLER
+from .comfy import N_IMG_SAMPLER, N_SAMPLER, list_loras
 from .media import asset, last_frame, library_index
 from .store import (
-    DEFAULT_CONFIG, DEFAULT_STATS, FPS, LIBRARY, REF_WORK, STATS_LOCK, STATS_PATH, TEMPLATE_PATH,
+    DEFAULT_CONFIG, DEFAULT_STATS, FPS, LIBRARY, REF_IMAGE_SIZE_MODES, REF_WORK, STATS_LOCK, STATS_PATH, TEMPLATE_PATH,
     comfy_input_dir, drive_sync_status, ensure_comfy_input, load_config, load_json, load_ui_prefs, public_config,
     resolve_library_file, save_json,
 )
@@ -273,6 +273,8 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
 
     if task == "Ref2VA":
         ref = wf[N_COND]["inputs"]
+        ref_size = req.get("ref_image_size") or cfg.get("ref_image_size") or "match"
+        ref["ref_image_size"] = ref_size if ref_size in REF_IMAGE_SIZE_MODES else "match"
         for k in [k for k in ref if k.startswith("ref_") and "." in k]:  # autogrow slots only
             del ref[k]
         for i, item in enumerate(chosen["image"]):
@@ -333,6 +335,14 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
                                                       "format": "mp4", "format.codec": "h264"}}
 
     apply_workflow_modifiers(wf, cfg, unet_name, task, req)
+    active_loras = _lora_nodes(wf)
+    installed = _installed_loras(cfg) if active_loras else None
+    if installed is not None:
+        for node_id, inputs in active_loras.items():
+            name = inputs["lora_name"]
+            if name not in installed:
+                hint = "TurboFusion 无需开启，请在「⚙ 设置」中将其停用" if node_id == N_REF2VA_LORA else "请下载或在「⚙ 设置」中停用"
+                raise ValueError(f"LoRA {name} 未下载（{hint}）")
     return wf, seed_val
 
 
@@ -556,6 +566,17 @@ def saved_video(entry):
     return None
 
 
+def _lora_nodes(wf):
+    return {node_id: node["inputs"] for node_id, node in wf.items() if node["class_type"] == "LoraLoaderModelOnly"}
+
+
+def _installed_loras(cfg):
+    try:
+        return set(list_loras(cfg))
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return None
+
+
 def config_details(cfg, *, skills):
     wf = load_json(TEMPLATE_PATH, {})
     unet = cfg.get("unet") or wf[N_UNET]["inputs"]["unet_name"]
@@ -564,11 +585,14 @@ def config_details(cfg, *, skills):
         N_REF2VA_LORA: "默认停用（Sulphur-3 已融合 Ref2VA，叠加会导致起雾发糊；仅原生模型按需开启）",
         "400": "默认停用，拍强人体/成人镜头时再按需开启",
     }
-    loras = [
-        {"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"],
-         "scope_note": scope.get(k, "")}
-        for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"
-    ]
+    installed = _installed_loras(cfg)
+    loras = []
+    for node_id, inputs in _lora_nodes(wf).items():
+        name = inputs["lora_name"]
+        note = scope.get(node_id, "")
+        if installed is not None and name not in installed:
+            note += "（当前未下载）"
+        loras.append({"id": node_id, "name": name, "strength": inputs["strength_model"], "scope_note": note})
     stats = load_json(STATS_PATH, DEFAULT_STATS)
     return {
         "config": public_config(dict(cfg, unet=unet)), "skills": skills,
