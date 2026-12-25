@@ -40,7 +40,7 @@ AGENT_SYSTEM = """你是短片导演。用户给你几张参考图（标签：{l
 只输出一个 JSON 对象，不要任何说明：
 {{"title": "片名",
   "logline": "一句话说完整个故事",
-  "bible": {{"characters": [{{"ref": "图片1", "name": "名字", "look": "外观与服装，一句"}}],
+  "bible": {{"characters": [{{"ref": "图片1", "name": "名字", "look": "不变的体貌特征（五官、发型、肤色、体型）与开场服装，一句；若中途会脱衣或换装请标明「开场穿…」"}}],
             "location": "主要场景、时间与光线，一句",
             "style": "影像风格，一句"}},
   "segments": [{{"seconds": 10,
@@ -48,10 +48,11 @@ AGENT_SYSTEM = """你是短片导演。用户给你几张参考图（标签：{l
                 "action": "这一段画面里实际发生的事：谁在画面哪一侧、做了什么具体动作、镜头怎么带",
                 "dialogue": [{{"who": "名字", "line": "台词"}}],
                 "sound": "环境声与音效",
-                "end_state": "这一段最后一刻的画面：每个人在哪、什么姿势、手上拿着什么"}}]}}
+                "end_state": "这一段最后一刻的画面：每个人在哪、什么姿势、当前衣着/裸露与配饰状态（如有脱衣/换装/摘眼镜必须写明）、手上拿着什么"}}]}}
 
 规则：
 - 一段只做一件事；第 k 段从第 k-1 段的 end_state 开始，因果要接得上，最后一段要有收尾。
+- 服装与配饰状态必须连贯：若某段发生脱衣、换装、摘眼镜、散开头发等变化，必须在 end_state 写清变化后的当前状态，并在后续每段 action 开头延续该状态，绝不让已脱或已摘物品凭空复原。
 - 每段的台词总字数不超过「秒数×4」；可以没有台词（dialogue 给空数组）。
 - refs 只能用上面列出的标签；角色出现在哪一段，那一段的 refs 就要有他的图。
 - 所有段的 seconds 加起来必须等于 {total}。
@@ -421,6 +422,12 @@ def segment_prompt(plan, k, labels=None):
             lines.append(f"参考 @{r}")
     if k > 0:
         lines.append("紧接上一段的最后一刻：" + str(plan["segments"][k - 1].get("end_state", "")))
+        if refs:
+            ref_tags = "、".join(f"@{r}" for r in refs)
+            lines.append(
+                f"延续规则：{ref_tags} 用于保持人物五官、发型与体型一致；本段每个人的当前衣着、配饰与姿势必须严格承接上一段最后一刻与本段动作，"
+                "若已有衣物脱下、更换或配饰摘除，不得恢复参考图或开场的旧穿着。"
+            )
     lines.append(str(seg.get("action", "")))
     for d in seg.get("dialogue") or []:
         if isinstance(d, dict) and d.get("line"):

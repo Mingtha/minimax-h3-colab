@@ -29,6 +29,10 @@ SYSTEM_REF = (
     "with each header ending in a colon on its own line (subject_definitions:, summary:, "
     "retention_analysis:, detailed_description:, overall_soundscape:, non_diegetic_music:) and no Markdown fences. "
     "Every supplied <Picture N> MUST be explicitly referenced in subject_definitions: (e.g. '<Subject 1> is ... from <Picture 1>, ...'). "
+    "If the user prompt explicitly requests changing, removing, or omitting clothing or accessories shown in <Picture N>, "
+    "or if a continuation last-frame shows a different wardrobe state from earlier reference pictures, treat those earlier "
+    "<Picture N> as facial/hair/body identity references only and strictly maintain the requested or current wardrobe state "
+    "in retention_analysis: and detailed_description: without reverting removed clothing or accessories. "
     "Always write shot cut timestamps strictly as MM:SS.mmm (e.g. 'At 00:04.000,'), never 'At 04.000' or 'At 06:00.000'.\n\n"
 )
 SYSTEM_BASE = (
@@ -220,7 +224,11 @@ def rewrite_message(cfg, tagged_text, chosen, task, duration, skill_id, src):
         if src:
             k = len(chosen["image"])
             text += (f"<Picture {k}> is the last frame of the previous clip. The target video is its direct continuation: "
-                     f"it starts exactly from <Picture {k}> and carries the same scene, characters and motion forward.\n")
+                     f"it starts exactly from <Picture {k}> and carries the same scene, characters, wardrobe/accessory state and motion forward.")
+            if k > 1:
+                text += (f" If any character's clothing or accessories in <Picture {k}> differ from earlier reference pictures, "
+                         f"follow <Picture {k}> and use earlier reference pictures for facial/hair/body identity only.")
+            text += "\n"
         if chosen["video"]:
             text += "Video frames are sparse samples of their labeled <Video N>; timestamps refer to source time, not target cuts.\n"
         if chosen["audio"]:
