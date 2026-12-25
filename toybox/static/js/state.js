@@ -165,6 +165,34 @@ export function toast(msg, isError) {
   toast.timer = setTimeout(() => (t.hidden = true), isError ? 7000 : 2800);
 }
 
+export async function chooseDialog({ title, message, actions }) {
+  const dialog = $("#choiceDialog");
+  if (dialog.open) return null;
+
+  $("#choiceTitle").textContent = title;
+  $("#choiceMessage").textContent = message;
+  $("#choiceActions").replaceChildren(...actions.map(({ value, label, cls }) => {
+    const button = document.createElement("button");
+    button.className = cls ? "pill " + cls : "pill";
+    button.value = value;
+    button.textContent = label;
+    button.autofocus = value === "cancel";
+    return button;
+  }));
+  dialog.returnValue = "";
+
+  const dismiss = e => { if (e.target === dialog) dialog.close(); };
+  dialog.showModal();
+  dialog.addEventListener("click", dismiss);
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      dialog.removeEventListener("click", dismiss);
+      const value = dialog.returnValue;
+      resolve(value && value !== "cancel" ? value : null);
+    }, { once: true });
+  });
+}
+
 export const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 export const assetById = id => state.library.find(a => a.id === id);
 export const thumbStyle = a => a.thumb ? `style="background-image:url('library/${a.thumb}')"` : "";
@@ -177,7 +205,12 @@ export function fmtEta(sec) {
 }
 
 export function shortModelName(name) {
-  return name.split(/[\\/]/).pop().replace(/\.(safetensors|gguf|ckpt)$/i, "");
+  const basename = name.split(/[\\/]/).pop().replace(/\.(safetensors|gguf|ckpt)$/i, "");
+  const lower = basename.toLowerCase();
+  if (lower.includes("sulphur3") && lower.includes("turbofusion")) return "Sulphur-3 TurboFusion";
+  if (lower.includes("s3_w4a8")) return "Sulphur-3 W4A8";
+  if (lower.includes("s3_raw_int8")) return "Sulphur-3 Raw INT8";
+  return basename;
 }
 
 export function syncSegs() {

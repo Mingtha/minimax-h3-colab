@@ -1,4 +1,4 @@
-import { $, $$, state, api, fmtEta, pollDriveSync, toast, esc, assetById, savePrefs } from "./state.js";
+import { $, $$, state, api, fmtEta, pollDriveSync, toast, chooseDialog, esc, assetById, savePrefs } from "./state.js";
 
 import { setBusy } from "./composer.js";
 
@@ -79,6 +79,8 @@ function runCard(r) {
 let pollTimer;
 let pollSequence = 0;
 let failures = 0;
+let refreshLibrary;
+let previousPlanTitles;
 const pendingDeletes = new Set();
 
 export async function loadRuns(force = false) {
@@ -97,6 +99,16 @@ export async function loadRuns(force = false) {
   }
   if (sequence !== pollSequence || state.top !== "agent") return;
   failures = 0;
+  const planTitles = new Map(runs.map(run => [run.id, String(run.plan?.title || "").trim()]));
+  const renamedFolder = runs.some(run => {
+    const title = planTitles.get(run.id);
+    if (!run.folder || !title || previousPlanTitles?.get(run.id) === title) return false;
+    const folder = state.folders.find(f => f.id === run.folder);
+    const name = [...`🤖 ${title}`].slice(0, 40).join("");
+    return folder ? folder.name !== name : Boolean(previousPlanTitles);
+  });
+  previousPlanTitles = planTitles;
+  if (renamedFolder) refreshLibrary().catch(() => {});
   const panel = $("#agentPanel");
   const visibleRuns = runs.filter(run => !pendingDeletes.has(run.id)).slice(0, 10);
   const html = visibleRuns.map(runCard).join("") || `<div class="hint">还没有短片。放几张参考图、写一句话，按「🤖 开始做短片」。</div>`;
@@ -153,7 +165,8 @@ function editSegment(id, index, card) {
   });
 }
 
-export function bindAgent() {
+export function bindAgent({ refreshLibrary: refresh }) {
+  refreshLibrary = refresh;
   $("#btnAgent").addEventListener("click", () => startAgent(false).catch(e => toast(e.message, true)));
   $("#btnAgentPlan")?.addEventListener("click", () => startAgent(true).catch(e => toast(e.message, true)));
   $("#agentSeconds").addEventListener("input", e => { $("#agentSecondsVal").textContent = e.target.value; savePrefs(); });
@@ -212,18 +225,36 @@ export function bindAgent() {
     }
     if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("正在停止并中断当前渲染…")).catch(err => toast(err.message, true));
     if (act === "del") {
-      const card = e.target.closest(".run");
+      if (pendingDeletes.has(run)) return;
+      const fid = renderedRuns.get(run)?.folder;
+      const folder = state.folders.find(f => f.id === fid);
+      let deleteFolder = false;
+      if (folder) {
+        const count = state.library.filter(a => a.folder === fid).length;
+        const choice = await chooseDialog({
+          title: "删除短片剧本",
+          message: `请选择如何处理素材文件夹「${folder.name}」。`,
+          actions: [
+            { value: "with_folder", label: count ? `🗑 删除剧本及素材文件夹（${count} 个视频）` : "🗑 删除剧本及空文件夹", cls: "danger" },
+            { value: "only_run", label: "仅删剧本记录" },
+            { value: "cancel", label: "取消" },
+          ],
+        });
+        if (choice === null) return;
+        deleteFolder = choice === "with_folder";
+      }
       const panel = $("#agentPanel");
+      const card = panel.querySelector(`.run[data-id="${CSS.escape(run)}"]`);
+      if (!card) return;
       const next = card.nextElementSibling;
       pendingDeletes.add(run);
       card.remove();
       panel.dataset.html = "";
       try {
-        await api("api/agent/delete", { id: run });
+        await api("api/agent/delete", deleteFolder ? { id: run, delete_folder: true } : { id: run });
         pendingDeletes.delete(run);
         pollDriveSync(true);
         loadRuns();
-        toast("已删除短片剧本");
       } catch (err) {
         pendingDeletes.delete(run);
         panel.querySelector(":scope > .hint")?.remove();
@@ -231,7 +262,17 @@ export function bindAgent() {
         panel.dataset.html = "";
         loadRuns(true);
         toast(err.message, true);
+        return;
       }
+      if (deleteFolder) {
+        try {
+          await refreshLibrary();
+        } catch (err) {
+          toast(`已删除短片剧本和素材文件夹，刷新素材库失败：${err.message}`, true);
+          return;
+        }
+      }
+      toast(deleteFolder ? "已删除短片剧本和素材文件夹" : "已删除短片剧本");
     }
   });
   $("#agentPlanner").addEventListener("change", savePrefs);

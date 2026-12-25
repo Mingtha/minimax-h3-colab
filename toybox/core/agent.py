@@ -60,6 +60,8 @@ AGENT_REVISE = """下面是目前这部短片的规划 JSON。用户想修改：
 目前的规划：
 {plan}"""
 AGENT_LOCK = threading.Lock()
+# Keep a segment import from racing with deletion of its run's library folder.
+AGENT_IMPORT_LOCK = threading.Lock()
 AGENT_CANCEL = set()
 AGENT_QUEUE = queue.Queue()
 AGENT_DISPATCHER_LOCK = threading.Lock()
@@ -541,6 +543,12 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                 agent_log(run_id, f"修改：{revise} → " + ("已更新剧本" if plan_only else f"从第 {start + 1} 段开始重做"))
             segs = (run.get("segments") or [])[:start] + [{"status": "waiting"} for _ in plan["segments"][start:]]
             next_status = "planned" if plan_only else "generating"
+            title = str(plan.get("title") or "").strip()
+            if run.get("folder") and title:
+                try:
+                    folder_action({"action": "rename", "id": run["folder"], "name": "🤖 " + title})
+                except Exception:
+                    logging.getLogger(__name__).exception("短片素材文件夹改名失败")
             run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status=next_status, final=None)
             if run is None:
                 return
@@ -586,9 +594,10 @@ def agent_worker(cfg, run_id, start=0, revise=None, plan_only=False):
                     pass
                 return
             job = wait_job(cfg, job["id"], run_id)
-            if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
-                return
-            item = add_output_to_library(cfg, job["id"], run.get("folder"))
+            with AGENT_IMPORT_LOCK:
+                if next((r for r in agent_runs() if r["id"] == run_id), None) is None:
+                    return
+                item = add_output_to_library(cfg, job["id"], run.get("folder"))
             prev_asset = item["id"]
             new_jobs[job["id"]], new_items[item["id"]] = job, item
             segs[k].update(status="done", asset=item["id"], video=None, clip=True)
@@ -828,7 +837,7 @@ def agent_retry(cfg, b):
     return run
 
 
-def agent_delete(cfg, run_id):
+def agent_delete(cfg, run_id, *, delete_folder=False):
     with AGENT_LOCK:
         runs = agent_runs()
         run = next((r for r in runs if r["id"] == run_id), None)
@@ -855,6 +864,9 @@ def agent_delete(cfg, run_id):
                     cancel_job(cfg, seg["job"])
                 except Exception:
                     pass
+        if delete_folder and run.get("folder"):
+            with AGENT_IMPORT_LOCK:
+                folder_action({"action": "delete", "id": run["folder"], "delete_assets": True}, cfg=cfg)
     return {"ok": True}
 
 

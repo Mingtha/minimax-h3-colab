@@ -1,4 +1,4 @@
-import { $, state, api, uploadWithProgress, pollDriveSync, toast, esc, assetById, thumbStyle, KIND_LABEL, KIND_ICON, PICTURE_TRAY } from "./state.js";
+import { $, state, api, uploadWithProgress, pollDriveSync, toast, chooseDialog, esc, assetById, thumbStyle, KIND_LABEL, KIND_ICON, PICTURE_TRAY } from "./state.js";
 
 export async function loadLibrary({ renderTray, renderSlots }) {
   [state.library, state.folders] = await Promise.all([api("api/library"), api("api/folders")]);
@@ -33,7 +33,11 @@ let bulkBusy = false;
 function renderCrumbs() {
   const cur = state.folders.find(f => f.id === state.folder);
   $("#crumbs").innerHTML = `<span class="crumb ${cur ? "" : "cur"}" data-crumb="root" title="把素材拖到这里可以移出文件夹">🧸 全部素材</span>` +
-    (cur ? ` › <span class="crumb cur">📁 ${esc(cur.name)}</span>` : "");
+    (cur ? ` › <span class="crumb cur">📁 ${esc(cur.name)}</span>
+      <div class="crumb-actions">
+        <button class="pill small" data-fact="rename">改名</button>
+        <button class="pill small" data-fact="delete">删除文件夹</button>
+      </div>` : "");
 }
 
 function filteredAssets() {
@@ -100,10 +104,6 @@ async function moveAssets(ids, folder) {
 
 async function folderAction(body) {
   state.folders = await api("api/folders", body);
-  if (body.action === "delete") {
-    if (state.folder === body.id) state.folder = null;
-    state.library = await api("api/library");
-  }
   renderLibrary();
   pollDriveSync(true);
 }
@@ -181,6 +181,38 @@ function openPreview(item) {
 }
 
 export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray }) {
+  async function editFolder(action, fid) {
+    const folder = state.folders.find(f => f.id === fid);
+    if (!folder) return;
+    if (action === "rename") {
+      const name = prompt("新的文件夹名称", folder.name);
+      if (name) await folderAction({ action, id: fid, name });
+      return;
+    }
+    const inside = state.library.filter(a => folderOf(a) === fid);
+    const title = `删除文件夹「${folder.name}」`;
+    let deleteAssets = false;
+    if (inside.length) {
+      const choice = await chooseDialog({
+        title,
+        message: `文件夹里有 ${inside.length} 个素材，请选择处理方式：`,
+        actions: [
+          { value: "all", label: `🗑 连同 ${inside.length} 个素材一起删除`, cls: "danger" },
+          { value: "keep", label: "仅删文件夹（素材移回全部素材）" },
+          { value: "cancel", label: "取消" },
+        ],
+      });
+      if (choice === null) return;
+      deleteAssets = choice === "all";
+    } else if (!confirm(`${title}？`)) {
+      return;
+    }
+    await api("api/folders", { action, id: fid, delete_assets: deleteAssets });
+    pollDriveSync(true);
+    await loadLibrary({ renderTray, renderSlots });
+    toast(deleteAssets ? "已删除文件夹和其中的素材！" : "已删除文件夹");
+  }
+
   let uploads = Promise.resolve();
   function queueUploads(files) {
     const folder = state.folder;
@@ -217,7 +249,14 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
     t.classList.remove("drop");
     moveAssets([id], t.dataset.folder || null).catch(err => toast(err.message, true));
   });
-  $("#crumbs").addEventListener("click", e => { if (e.target.dataset.crumb === "root") { state.folder = null; renderLibrary(); } });
+  $("#crumbs").addEventListener("click", e => {
+    if (e.target.dataset.crumb === "root") {
+      state.folder = null;
+      renderLibrary();
+    }
+    const action = e.target.dataset.fact;
+    if (action) editFolder(action, state.folder).catch(err => toast(err.message, true));
+  });
   $("#btnNewFolder").addEventListener("click", () => {
     const name = prompt("文件夹名称（例：第三晚短剧、角色定装）", "新文件夹");
     if (name !== null) folderAction({ action: "create", name }).catch(err => toast(err.message, true));
@@ -277,14 +316,8 @@ export function bindLibrary({ addToTray, removeFromTray, renderSlots, renderTray
     if (folderEl) {
       const fid = folderEl.dataset.folder;
       const fact = e.target.dataset.fact || "open";
-      const f = state.folders.find(x => x.id === fid);
       if (fact === "open") { state.folder = fid; renderLibrary(); }
-      if (fact === "rename") {
-        const name = prompt("新的文件夹名称", f.name);
-        if (name) folderAction({ action: "rename", id: fid, name }).catch(err => toast(err.message, true));
-      }
-      if (fact === "delete" && confirm(`删除文件夹「${f.name}」？里面的素材不会被删，会移回全部素材。`))
-        folderAction({ action: "delete", id: fid }).catch(err => toast(err.message, true));
+      else editFolder(fact, fid).catch(err => toast(err.message, true));
       return;
     }
     const act = e.target.dataset.act;

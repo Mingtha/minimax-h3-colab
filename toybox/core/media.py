@@ -235,8 +235,9 @@ def delete_assets(cfg, asset_ids):
     return {"ok": True, "deleted": len(deleted)}
 
 
-def folder_action(b):
-    """Create / rename / delete a library folder. Deleting a folder moves its assets back to the top level."""
+def folder_action(b, cfg=None):
+    """Create, rename or delete a library folder, optionally deleting its assets."""
+    to_delete = []
     with LIBRARY_LOCK:
         folders = load_json(FOLDERS_PATH, [])
         act = b.get("action")
@@ -247,17 +248,29 @@ def folder_action(b):
             for f in folders:
                 if f["id"] == b.get("id"):
                     f["name"] = ((b.get("name") or "").strip() or f["name"])[:40]
+                    break
+            else:
+                return folders
         elif act == "delete":
-            folders = [f for f in folders if f["id"] != b.get("id")]
+            folder_id = b.get("id")
+            remaining = [f for f in folders if f["id"] != folder_id]
+            if len(remaining) == len(folders):
+                return folders
+            folders = remaining
             index = library_index()
-            for item in index:
-                if item.get("folder") == b.get("id"):
+            inside = [item for item in index if item.get("folder") == folder_id]
+            if b.get("delete_assets", False):
+                to_delete = [item["id"] for item in inside]
+            else:
+                for item in inside:
                     item["folder"] = None
-            save_json(LIBRARY / "library.json", index)
+                save_json(LIBRARY / "library.json", index)
         else:
             raise ValueError("未知的文件夹动作")
         save_json(FOLDERS_PATH, folders)
-        return folders
+    if to_delete:
+        delete_assets(cfg or load_config(), to_delete)
+    return folders
 
 
 def move_assets(ids, folder):

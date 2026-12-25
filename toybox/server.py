@@ -208,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
                 b = self.body_json()
                 return self.send_json(media.add_output_to_library(cfg, b["id"], b.get("folder")))
             if url.path == "/api/folders":
-                return self.send_json(media.folder_action(self.body_json()))
+                return self.send_json(media.folder_action(self.body_json(), cfg=cfg))
             if url.path == "/api/library/move":
                 b = self.body_json()
                 return self.send_json(media.move_assets(b["ids"], b.get("folder")))
@@ -239,7 +239,8 @@ class Handler(BaseHTTPRequestHandler):
                 agent.agent_stop(self.body_json()["id"])
                 return self.send_json({"ok": True})
             if url.path == "/api/agent/delete":
-                return self.send_json(agent.agent_delete(cfg, self.body_json()["id"]))
+                b = self.body_json()
+                return self.send_json(agent.agent_delete(cfg, b["id"], delete_folder=bool(b.get("delete_folder", False))))
             if url.path == "/api/jobs/cancel":
                 return self.send_json(jobs.cancel_job(cfg, self.body_json()["id"]))
             if url.path == "/api/jobs/retry":
