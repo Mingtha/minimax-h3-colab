@@ -384,16 +384,38 @@ def _merge_tree(src: Path, dst: Path) -> None:
             _merge_tree(child, target)
 
 
-def _clone_many(repos: list[tuple[str, Path]], update: bool = False) -> None:
+def _checkout_ref(dest: Path, ref: str) -> None:
+    head = subprocess.check_output(["git", "-C", str(dest), "rev-parse", "HEAD"], text=True).strip()
+    check = subprocess.run(["git", "-C", str(dest), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                           capture_output=True, text=True)
+    if check.returncode == 0 and check.stdout.strip() == head:
+        return
+    fetch = subprocess.run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", "tag", ref],
+                           capture_output=True, text=True)
+    if fetch.returncode != 0:
+        subprocess.run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", ref], check=True)
+    subprocess.run(["git", "-C", str(dest), "-c", "advice.detachedHead=false", "checkout", "--force", "FETCH_HEAD"], check=True)
+    subprocess.run(["git", "-C", str(dest), "clean", "-fd"], check=True)
+
+
+def _clone_many(repos: list[tuple], update: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="h3-repos-", dir=COMFY_DIR.parent) as staging:
         def clone(indexed):
-            index, (url, dest) = indexed
+            index, spec = indexed
+            url, dest = spec[0], spec[1]
+            ref = spec[2] if len(spec) > 2 else None
             if (dest / ".git").is_dir():
-                if update:
+                if ref:
+                    _checkout_ref(dest, ref)
+                elif update:
                     subprocess.run(["git", "-C", str(dest), "pull", "--ff-only"], check=True)
                 return None
             checkout = Path(staging) / f"repo-{index}"
-            subprocess.run(["git", "clone", "--depth", "1", url, str(checkout)], check=True)
+            cmd = ["git", "-c", "advice.detachedHead=false", "clone", "--depth", "1"]
+            if ref:
+                cmd += ["--branch", ref]
+            cmd += [url, str(checkout)]
+            subprocess.run(cmd, check=True)
             return checkout, dest
 
         with ThreadPoolExecutor(max_workers=6) as pool:
@@ -406,7 +428,7 @@ def _clone_many(repos: list[tuple[str, Path]], update: bool = False) -> None:
                 checkout.rename(dest)
 
 
-def _install_env(repos: list[tuple[str, Path]], req_fn, *, update: bool, reuse_env: bool,
+def _install_env(repos: list[tuple], req_fn, *, update: bool, reuse_env: bool,
                  hf_token: str = "", token_store: Path | None = None, allow_drive_read: bool = True) -> None:
     t0 = time.monotonic()
     torch, cap, driver = _require_gpu()
@@ -894,12 +916,13 @@ def deploy_toybox(
         ("https://github.com/Comfy-Org/ComfyUI.git", COMFY_DIR),
         ("https://github.com/T8mars/comfyui-minimax-h3-audio-T8", COMFY_DIR / "custom_nodes/minimax-h3-audio-t8"),
         ("https://github.com/facok/comfyui-SelfLift", COMFY_DIR / "custom_nodes/comfyui-SelfLift"),
-        ("https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context", COMFY_DIR / "custom_nodes/ComfyUI-H3-Motion-Context"),
+        # 1.0.0 dropped frame-based chaining (vae/context_frames) and pinned hold required by SelfLiftH3Sampler
+        ("https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context", COMFY_DIR / "custom_nodes/ComfyUI-H3-Motion-Context", "v0.9.3"),
         ("https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8", Path("/content/t8-enhancer")),
     ]
     _install_env(
         repos,
-        lambda: [COMFY_DIR / "requirements.txt", *(d / "requirements.txt" for _, d in repos[1:4] if (d / "requirements.txt").is_file())],
+        lambda: [COMFY_DIR / "requirements.txt", *(r[1] / "requirements.txt" for r in repos[1:4] if (r[1] / "requirements.txt").is_file())],
         update=True, reuse_env=True, hf_token=hf_token, token_store=token_store, allow_drive_read=save_to_drive,
     )
 
