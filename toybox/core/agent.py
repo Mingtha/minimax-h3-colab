@@ -225,12 +225,22 @@ def _normalize_plan_refs(plan, labels):
     bible = plan.get("bible")
     char_by_name = []
     if isinstance(bible, dict) and isinstance(bible.get("characters"), list):
+        used_char_refs = set()
         for c in bible["characters"]:
             if not isinstance(c, dict):
                 continue
             norm = _normalize_ref_label(c.get("ref"), labels)
             if norm:
                 c["ref"] = norm
+                used_char_refs.add(norm)
+        remaining = [l for l in labels if l not in used_char_refs]
+        for c in bible["characters"]:
+            if not isinstance(c, dict):
+                continue
+            if not _normalize_ref_label(c.get("ref"), labels) and remaining:
+                c["ref"] = remaining.pop(0)
+            norm = _normalize_ref_label(c.get("ref"), labels)
+            if norm:
                 name = str(c.get("name") or "").strip()
                 if name:
                     char_by_name.append((name, norm))
