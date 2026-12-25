@@ -6,7 +6,7 @@ description: 用一张人物照片＋一句中文需求，自动在用户已开�
 # H3 数字人：一张照片＋一句话 → 会说话的视频
 
 ## 用户要先做的事（AI 做不到，请提醒）
-1. 从 <https://github.com/Mingtha/minimax-h3-colab> 开启 `H3_Digital_Human.ipynb`，运行时选 **L4**。
+1. 从 <https://github.com/Mingtha/minimax-h3-colab> 开启 `H3_Digital_Human.ipynb`，运行时默认 **G4 GPU**（兼容 **A100 / L4**；若已在用 `H3_Toybox.ipynb`，也可运行 ① 后在 ②-c 选 `ComfyUI (8188)` 提供隧道）。
 2. 依次执行 **①、②、③-b、④**，把 ③-b 输出来的 `https://….trycloudflare.com` 网址交给你。
    （③ 的 Colab 内置代理只有用户本人的浏览器打得开，AI 用不了，一定要用 ③-b。）
 3. 给你：**人物照的文件路径**、**一句中文需求**（说什么、什么语气、几秒；没给秒数就用 10 秒）。
@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <�
 （没有 PowerShell 的环境改用 `python <skill>/scripts/h3_colab.py --url <网址> --check`，参数相同。）
 
 ### 2. 看照片，写提示词
-- **打开照片亲眼看过再写。** 这个模型参考力偏弱：提示词描述的人物、服装、场景只要跟照片对不上，模型就不看参考图，直接照文字生成。
+- **打开照片亲眼看过再写（优先选正面清晰大头特写）。** 这个模型参考力偏弱：提示词描述的人物、服装、场景只要跟照片对不上，模型就不看参考图，直接照文字生成。
 - 用 Ref2VA 格式，**完整规则在 MiniMax 官方指南 `ref-en.txt`，写之前先读**。照片就是 `<Picture 1>`：
   - 已安装官方 `h3-prompt-writing` skill 的话，直接读它的 `references/ref-en.txt`。
   - 没有的话下载（固定版本）存到本 skill 的 `references/`：
@@ -54,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File "<skill>/scripts/h3_colab.ps1" -Url <�
 不像照片时，先回头对照片检查提示词的人物描述，不要急着换 seed 重抽。
 
 ## 文件
-- `assets/workflow_api.json`：ComfyUI API 格式工作流，默认使用 Sulphur-3 融合加速版、6 步和原生节点。
+- `assets/workflow_api.json`：ComfyUI API 格式工作流，默认使用 Sulphur-3 融合加速版、8 步和原生节点。
 - `references/`：放 MiniMax 官方提示词指南（不随本 repo 散布，来源与版本见 `references/H3_NOTICE.md`）。
 - `scripts/h3_colab.ps1`：Windows PowerShell 5.1／7 都能跑，上传和下载用 Windows 内置的 `curl.exe`。
 - `scripts/h3_colab.py`：同功能的 Python 版（只用标准库）。
