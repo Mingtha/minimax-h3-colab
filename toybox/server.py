@@ -231,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(agent.agent_revise(cfg, self.body_json()))
             if url.path == "/api/agent/edit_segment":
                 return self.send_json(agent.agent_edit_segment(cfg, self.body_json()))
+            if url.path == "/api/agent/retry":
+                return self.send_json(agent.agent_retry(cfg, self.body_json()))
             if url.path == "/api/agent/stop":
                 agent.agent_stop(self.body_json()["id"])
                 return self.send_json({"ok": True})

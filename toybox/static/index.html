@@ -95,7 +95,11 @@
       </div>
       <div class="opt" data-only="agent">
         <label>规划模型</label>
-        <select id="agentPlanner"><option value="openai">🧠 本地 MoE（OpenAI 兼容端点）</option><option value="gemini">💎 Gemini</option></select>
+        <select id="agentPlanner">
+          <option value="gemini">💎 Gemini（复用设置）</option>
+          <option value="openai">🔌 OpenAI 兼容端点（复用设置）</option>
+          <option value="local">🧸 本地 9B 模型</option>
+        </select>
       </div>
       <div class="opt" data-only="video agent">
         <label>分辨率</label>

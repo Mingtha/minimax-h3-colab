@@ -12,9 +12,11 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .jobs import cancel_job, generate, job_state_seq, notify_jobs_changed, refresh_jobs, wait_jobs_change
-from .media import add_output_to_library, asset, folder_action, media_path
-from .rewriter import rewrite, rewrite_gemini, rewrite_openai
+from .media import add_output_to_library, asset, folder_action, library_index, media_path
+from .rewriter import rewrite, rewrite_gemini, rewrite_local, rewrite_openai
 from .store import AGENT_PATH, JOBS_PATH, load_json, save_json
+
+VALID_PLANNERS = ("gemini", "openai", "local")
 
 
 AGENT_CPS = 4.0  # spoken characters per second a segment can carry
@@ -92,21 +94,34 @@ def agent_log(run_id, text):
                 break
 
 
-def agent_chat(cfg, system, parts):
-    """The planner: OpenAI-compatible (local MoE) or Gemini (key read from a file at call time)."""
+def agent_chat(cfg, system, parts, *, run_id=None):
+    """The planner: Gemini, OpenAI-compatible endpoint (reusing rewriter settings), or local 9B VLM."""
     ag = cfg["agent"]
-    knobs = {"temperature": float(ag["temperature"]), "top_p": 0.9, "max_length": 4096}
-    if ag.get("provider") == "gemini":
+    rw = cfg["rewriter"]
+    provider = ag.get("provider") or "gemini"
+    knobs = {"temperature": float(ag["temperature"]), "top_p": 0.9, "max_length": max(4096, int(rw.get("max_length", 8192)))}
+    if provider == "gemini":
         key_file = Path(ag.get("gemini_key_file") or "")
-        key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else cfg["rewriter"]["gemini"].get("api_key", "")
-        return rewrite_gemini({"api_key": key, "model": ag.get("gemini_model")}, knobs, system, parts, max_tokens=8192)
-    return rewrite_openai({"base_url": ag["base_url"], "api_key": "", "model": ag.get("model")}, knobs, system, parts,
-                          max_tokens=8192)
+        key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else rw["gemini"].get("api_key", "")
+        model = (rw["gemini"].get("model") or ag.get("gemini_model") or "gemini-3.8-flash").strip()
+        return rewrite_gemini({"api_key": key, "model": model}, knobs, system, parts, max_tokens=8192)
+    if provider == "local":
+        local_cfg = copy.deepcopy(cfg)
+        local_cfg["rewriter"].update(temperature=knobs["temperature"], top_p=knobs["top_p"], max_length=knobs["max_length"])
+        tag = f"ag_{run_id or uuid.uuid4().hex[:6]}"
+        return rewrite_local(local_cfg, system, parts, tag, cancel_check=(lambda: run_id in AGENT_CANCEL) if run_id else None)
+    oa = rw.get("openai") or {}
+    if (oa.get("base_url") or "").strip():
+        oa_conf = {"base_url": oa["base_url"], "api_key": oa.get("api_key", ""), "model": oa.get("model") or ag.get("model", "")}
+    else:
+        oa_conf = {"base_url": ag.get("base_url", ""), "api_key": "", "model": ag.get("model", "")}
+    return rewrite_openai(oa_conf, knobs, system, parts, max_tokens=8192)
 
 
 def parse_contract(text):
-    text = re.sub(r"^```\w*\n|\n```$", "", (text or "").strip())
-    m = re.search(r"\{.*\}", text, flags=re.S)
+    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    cleaned = re.sub(r"^```\w*\n|\n```$", "", cleaned)
+    m = re.search(r"\{.*\}", cleaned, flags=re.S)
     if not m:
         return None
     try:
@@ -180,7 +195,7 @@ def agent_plan(cfg, run, revise=None):
     else:
         parts.append(("text", f"指示：{run['instruction']}"))
     t0 = time.time()
-    raw = agent_chat(cfg, system, parts)
+    raw = agent_chat(cfg, system, parts, run_id=run["id"])
     plan = parse_contract(raw)
     errors = ["输出不是合法的 JSON"] if plan is None else check_contract(plan, labels, total)[1]
     rounds = 1
@@ -190,7 +205,7 @@ def agent_plan(cfg, run, revise=None):
         agent_log(run["id"], "契约检查没过，送回修正：" + "；".join(errors))
         fix = parts + [("text", "你上一版的输出：\n" + raw[:6000] + "\n\n有这些问题，只修正它们，输出完整 JSON：\n- "
                         + "\n- ".join(errors))]
-        raw2 = agent_chat(cfg, system, fix)
+        raw2 = agent_chat(cfg, system, fix, run_id=run["id"])
         plan2 = parse_contract(raw2)
         rounds = 2
         if plan2 is not None:
@@ -357,7 +372,7 @@ def agent_start(cfg, b):
            "total": total, "aspect": b.get("aspect", "9:16") if b.get("aspect") != "auto" else "9:16",
            "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"), "skill": b.get("skill", ""),
            "chain": bool(b.get("chain", True)), "fast": bool(b.get("fast", True)), "folder": folder,
-           "planner": b.get("planner") if b.get("planner") in ("openai", "gemini") else cfg["agent"]["provider"], "log": []}
+           "planner": b.get("planner") if b.get("planner") in VALID_PLANNERS else cfg["agent"]["provider"], "log": []}
     with AGENT_LOCK:
         runs = agent_runs()
         runs.insert(0, run)
@@ -430,6 +445,52 @@ def agent_edit_segment(cfg, b):
         run.setdefault("log", []).append([round(time.time()), f"手动编辑第 {index + 1} 段，从该段起重新生成"])
         save_json(AGENT_PATH, runs)
     enqueue_agent_task(cfg, run_id, start=index)
+    return run
+
+
+def agent_retry(cfg, b):
+    """Resume a failed/interrupted run from its first incomplete segment, or re-plan if no plan exists."""
+    run_id = b.get("id")
+    requested_planner = b.get("planner")
+    with AGENT_LOCK:
+        runs = agent_runs()
+        run = next((r for r in runs if r.get("id") == run_id), None)
+        if run is None:
+            raise ValueError("短片不存在")
+        if run.get("status") in ("queued", "planning", "generating"):
+            raise ValueError("这部短片还在运行中")
+        if run.get("status") != "error":
+            raise ValueError("只有失败或中断的短片才能重试")
+        for aid in run.get("images") or []:
+            asset(aid)
+        plan_segs = (run.get("plan") or {}).get("segments")
+        if not isinstance(plan_segs, list) or not plan_segs:
+            start = 0
+            run["segments"] = []
+            if requested_planner in VALID_PLANNERS:
+                run["planner"] = requested_planner
+            note = "重试：重新规划并生成"
+        else:
+            existing_assets = {item["id"] for item in library_index()}
+            old_segs = run.get("segments") or []
+            chain = bool(run.get("chain", True))
+            start = 0
+            while start < len(plan_segs):
+                seg = old_segs[start] if start < len(old_segs) else None
+                if not isinstance(seg, dict) or seg.get("status") != "done":
+                    break
+                if chain and seg.get("asset") not in existing_assets:
+                    break
+                start += 1
+            if start >= len(plan_segs):
+                start = len(plan_segs) - 1
+            run["segments"] = old_segs[:start] + [{"status": "waiting"} for _ in plan_segs[start:]]
+            note = f"断点续拍：保留前 {start} 段，从第 {start + 1} 段继续" if start > 0 else "重试：从第 1 段开始生成"
+        run.update(status="queued", final=None)
+        run.pop("error", None)
+        run.setdefault("log", []).append([round(time.time()), note])
+        save_json(AGENT_PATH, runs)
+    enqueue_agent_task(cfg, run_id, start=start)
     return run
 
 

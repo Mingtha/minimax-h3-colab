@@ -1,4 +1,4 @@
-import { $, $$, state, api, toast, esc, assetById, savePrefs } from "./state.js";
+import { $, $$, state, api, pollDriveSync, toast, esc, assetById, savePrefs } from "./state.js";
 
 import { setBusy } from "./composer.js";
 
@@ -6,6 +6,7 @@ import { jobVideos } from "./jobs.js";
 
 const RUN_STATUS = { queued: "排队中", planning: "规划中", generating: "生成中", done: "完成", error: "失败" };
 const SEG_STATUS = { waiting: "等待", rewriting: "改写提示词", generating: "生成中", done: "完成" };
+const PLANNER_LABEL = { gemini: "💎 Gemini", openai: "🔌 OpenAI 端点", local: "🧸 本地 9B" };
 const activeRun = r => ["queued", "planning", "generating"].includes(r.status);
 let renderedRuns = new Map();
 
@@ -22,6 +23,7 @@ export async function startAgent() {
       resolution: state.resolution, intensity: state.intensity, planner: $("#agentPlanner").value,
       fast: $("#fastMode").checked,
     });
+    pollDriveSync(true);
     toast("短片已提交 🤖");
     loadRuns();
   } finally {
@@ -39,15 +41,17 @@ function runCard(r) {
       <div>${esc(s.action)}${lines}<div class="hint">结尾：${esc(s.end_state)}</div></div></div>`;
   }).join("");
   const fin = r.final && jobVideos(r.final)[0];
+  const hasDoneSeg = (r.segments || []).some(s => s?.status === "done");
   return `<div class="run" data-id="${r.id}">
     <div class="run-head"><h3>${esc(plan.title || r.instruction.slice(0, 30))}</h3>
       <div class="run-actions">
+        ${r.status === "error" ? `<button class="pill small yellow" data-ract="retry">${hasDoneSeg ? "↻ 继续生成" : "↻ 重试"}</button>` : ""}
         ${fin ? `<a class="pill small" href="${esc(fin.url)}" download="${esc(fin.name)}">⬇ 下载</a>` : ""}
         <button class="pill small" data-ract="del" title="删除此短片剧本记录">删除</button>
       </div></div>
     ${plan.logline ? `<div class="logline">${esc(plan.logline)}</div>` : ""}
     <div class="rmeta"><span>${RUN_STATUS[r.status] || r.status}</span><span>${r.total} 秒</span><span>${r.aspect} ${r.resolution}</span>
-      <span>${r.planner === "gemini" ? "💎 Gemini" : "🧠 本地 MoE"}</span>
+      <span>${PLANNER_LABEL[r.planner] || esc(r.planner || "")}</span>
       <span>${r.fast === false ? "全画质" : "快速"}</span>
       ${meta ? `<span>规划 ${meta.seconds} 秒・${meta.rounds} 轮</span>` : ""}</div>
     ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
@@ -122,6 +126,7 @@ function editSegment(id, index, card) {
       await api("api/agent/edit_segment", { id, index, seconds: +fields.get("seconds"),
         action: fields.get("action"), end_state: fields.get("end_state") });
       form.replaceWith(card);
+      pollDriveSync(true);
       toast("已提交，从此段重拍");
       loadRuns(true);
     } catch (err) {
@@ -142,8 +147,23 @@ export function bindAgent() {
     if (act === "revise") {
       const input = e.target.closest(".run").querySelector(".revise input");
       if (!input.value.trim()) return toast("写一句想怎么改", true);
-      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; toast("修改已提交"); loadRuns(true); })
+      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; pollDriveSync(true); toast("修改已提交"); loadRuns(true); })
         .catch(err => toast(err.message, true));
+    }
+    if (act === "retry") {
+      e.target.disabled = true;
+      try {
+        const res = await api("api/agent/retry", { id: run, planner: $("#agentPlanner").value });
+        pollDriveSync(true);
+        const lastLog = (res.log || []).slice(-1)[0]?.[1] || "已重新提交短片任务";
+        toast(lastLog);
+        loadRuns(true);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        e.target.disabled = false;
+      }
+      return;
     }
     if (act === "edit-seg") {
       editSegment(run, +e.target.dataset.seg, e.target.closest(".aseg"));
@@ -160,6 +180,7 @@ export function bindAgent() {
       try {
         await api("api/agent/delete", { id: run });
         pendingDeletes.delete(run);
+        pollDriveSync(true);
         loadRuns();
         toast("已删除短片剧本");
       } catch (err) {
