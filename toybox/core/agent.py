@@ -19,7 +19,7 @@ from .jobs import (
     wait_jobs_change,
 )
 from .media import asset, join_many_clips, media_path
-from .rewriter import is_refusal, rewrite, rewrite_gemini, rewrite_local, rewrite_openai
+from .rewriter import clean_dialogue_line, is_refusal, rewrite, rewrite_gemini, rewrite_local, rewrite_openai
 from .store import (
     AGENT_PATH, JOBS_PATH, LOCAL_OUTPUTS, OUTPUTS, atomic_copy_file, load_json, local_comfy_output,
     safe_local_file, save_json, sync_file_to_drive, unlink_on_drive,
@@ -54,6 +54,7 @@ AGENT_SYSTEM = """你是短片导演。用户给你几张参考图（标签：{l
 - 一段只做一件事；第 k 段从第 k-1 段的 end_state 开始，因果要接得上，最后一段要有收尾。
 - 服装与配饰状态必须连贯：若某段发生脱衣、换装、摘眼镜、散开头发等变化，必须在 end_state 写清变化后的当前状态，并在后续每段 action 开头延续该状态，绝不让已脱或已摘物品凭空复原。
 - 每段的台词总字数不超过「秒数×4」；可以没有台词（dialogue 给空数组）。
+- 台词必须写成自然流畅的完整短句，严禁使用省略号（…、……、...）或破折号停顿（——），需要停顿一律改用逗号或句号（省略号会导致语音乱讲话）。
 - refs 只能用上面列出的标签；角色出现在哪一段，那一段的 refs 就要有他的图。
 - 所有段的 seconds 加起来必须等于 {total}。
 - 写看得见、拍得出来的东西，不写心理活动。"""
@@ -345,6 +346,15 @@ def check_contract(plan, labels, total):
             errors.append(f"第 {k} 段的 action 太短，要写出看得见的具体动作和镜头")
         if not str(seg.get("end_state", "")).strip():
             errors.append(f"第 {k} 段缺 end_state（下一段要从这里接）")
+        cleaned_dialogue = False
+        for d in seg.get("dialogue") or []:
+            if isinstance(d, dict) and isinstance(d.get("line"), str):
+                new_line = clean_dialogue_line(d["line"])
+                if new_line != d["line"]:
+                    d["line"] = new_line
+                    cleaned_dialogue = True
+        if cleaned_dialogue:
+            fixes.append(f"第 {k} 段台词已自动清除省略号/破折号停顿")
         n_chars = len(re.sub(r"[\s，。！？、,.!?…「」\"']", "", spoken(seg)))
         if n_chars > sec * AGENT_CPS * 1.25:
             errors.append(f"第 {k} 段台词 {n_chars} 字，{sec:g} 秒最多约 {int(sec * AGENT_CPS)} 字：删短或拆段")
@@ -431,7 +441,9 @@ def segment_prompt(plan, k, labels=None):
     lines.append(str(seg.get("action", "")))
     for d in seg.get("dialogue") or []:
         if isinstance(d, dict) and d.get("line"):
-            lines.append(f"{d.get('who', '')}说：「{d['line']}」")
+            line = clean_dialogue_line(d["line"])
+            if line:
+                lines.append(f"{d.get('who', '')}说：「{line}」")
     if seg.get("sound"):
         lines.append("声音：" + str(seg["sound"]))
     lines.append("这一段结束在：" + str(seg.get("end_state", "")))

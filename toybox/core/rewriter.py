@@ -33,6 +33,8 @@ SYSTEM_REF = (
     "or if a continuation last-frame shows a different wardrobe state from earlier reference pictures, treat those earlier "
     "<Picture N> as facial/hair/body identity references only and strictly maintain the requested or current wardrobe state "
     "in retention_analysis: and detailed_description: without reverting removed clothing or accessories. "
+    "In spoken dialogue, never use ellipses ('...', '…', '……') or hesitation dashes ('——'); "
+    "write natural spoken sentences punctuated only with commas, periods, question marks, or exclamation marks to prevent garbled speech. "
     "Always write shot cut timestamps strictly as MM:SS.mmm (e.g. 'At 00:04.000,'), never 'At 04.000' or 'At 06:00.000'.\n\n"
 )
 SYSTEM_BASE = (
@@ -40,7 +42,9 @@ SYSTEM_BASE = (
     "Preserve intent and explicit constraints while adding relevant visual and sound details. "
     "Follow the guide below. Return the alignment instruction line if the task has one, then only the three core "
     "sections integrated_multimodal_description, overall_soundscape and non_diegetic_music, "
-    "with plain-text headers and no Markdown fences.\n\n"
+    "with plain-text headers and no Markdown fences. "
+    "In spoken dialogue, never use ellipses ('...', '…', '……') or hesitation dashes ('——'); "
+    "use commas or periods instead to prevent garbled speech.\n\n"
 )
 
 
@@ -117,6 +121,45 @@ _REFUSAL_RE = re.compile(
 _REF_HEADER_RE = re.compile(r"^(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)\s*:?\s*$", re.MULTILINE)
 _BAD_TS_NOMIN_RE = re.compile(r"\bAt\s+(\d{1,2})\.(\d{3})\b")
 _BAD_TS_MINSEC_RE = re.compile(r"\bAt\s+(\d{2}):00\.(\d{3})\b")
+_DIALOGUE_PAUSE_RE = re.compile(r"\s*(?:…+|\.{3,}|。{2,}|—{2,})\s*")
+_QUOTED_DIALOGUE_RE = re.compile(r'「([^「」\n]+)」|『([^『』\n]+)』|“([^“”\n]+)”|"([^"\n]+)"')
+_PUNCT_EDGE = set(",，。！？!?:：;；、")
+
+
+def clean_dialogue_line(text):
+    """Remove ellipses/hesitation dashes inside dialogue lines so H3 TTS does not produce garbled speech."""
+    s = str(text or "")
+    if not _DIALOGUE_PAUSE_RE.search(s):
+        return s.strip()
+    has_cjk = bool(re.search(r"[\u3400-\u9fff]", s))
+    sep = "，" if has_cjk else ", "
+    out, pos = [], 0
+    for m in _DIALOGUE_PAUSE_RE.finditer(s):
+        out.append(s[pos:m.start()])
+        before = "".join(out).rstrip()
+        after = s[m.end():].lstrip()
+        if not before or not after or before[-1] in _PUNCT_EDGE or after[0] in _PUNCT_EDGE:
+            pass
+        else:
+            out.append(sep)
+        pos = m.end()
+    out.append(s[pos:])
+    return "".join(out).strip()
+
+
+def sanitize_dialogue_ellipses(text):
+    """Clean ellipses/hesitation dashes inside quoted dialogue spans without touching narration or timestamps."""
+    s = str(text or "")
+    if not _DIALOGUE_PAUSE_RE.search(s):
+        return s
+
+    def _repl(m):
+        full = m.group(0)
+        inner = next(g for g in m.groups() if g is not None)
+        cleaned = clean_dialogue_line(inner)
+        return full[0] + cleaned + full[-1]
+
+    return _QUOTED_DIALOGUE_RE.sub(_repl, s)
 
 
 def is_refusal(text):
@@ -158,7 +201,7 @@ def normalize_ref(text, duration, expected_pics=0):
         if missing:
             tags = "、".join(f"<Picture {i}>" for i in missing)
             return cleaned, f"改写结果丢失了参考图绑定（{tags}）"
-    return cleaned, None
+    return sanitize_dialogue_ellipses(cleaned), None
 
 
 def normalize_base(text, task, duration):
@@ -191,11 +234,12 @@ def normalize_base(text, task, duration):
     out.append("integrated_multimodal_description: " + body)
     out.append("\noverall_soundscape: " + (parts.get("overall_soundscape") or "N/A"))
     out.append("\nnon_diegetic_music: " + (parts.get("non_diegetic_music") or "N/A"))
-    return "\n".join(out)
+    return sanitize_dialogue_ellipses("\n".join(out))
 
 
 def raw_prompt(text, task, duration, chosen, src):
     """Final prompt when the rewriter is off."""
+    text = sanitize_dialogue_ellipses(text)
     if task == "Ref2VA":
         if src:
             k = len(chosen["image"])
